@@ -7,7 +7,7 @@ export { DB_SCHEMA_SQL } from "./db-schema.ts";
 export { sourceKey } from "./source-key.ts";
 
 /** 罠の種類の一覧。 */
-export const TRAP_KINDS = ["wordpress", "ssh-tarpit", "ssh-shell"] as const;
+export const TRAP_KINDS = ["wordpress", "ssh-tarpit"] as const;
 
 /** 罠の種類。攻撃がどの罠に来たかを表す。 */
 export type TrapKind = (typeof TRAP_KINDS)[number];
@@ -21,12 +21,6 @@ export const LIMITS = {
   short: 256,
   path: 2048,
   userAgent: 1024,
-  /** コマンド1つの長さ */
-  command: 1024,
-  /** 1セッションで記録するコマンドの数 */
-  commands: 500,
-  /** 1セッションで記録するコマンドの長さの合計 */
-  commandsTotal: 65_536,
 } as const;
 
 /** 時刻。受け取った書き方によらず、ミリ秒まで書いた UTC の ISO 8601 にそろえる（文字列の並びと時刻の並びを一致させる）。 */
@@ -87,27 +81,9 @@ export const SshTarpitAttackSchema = z.strictObject({
   ...base,
 });
 
-/** 偽シェルに入ってきたセッション1件。 */
-export const SshShellAttackSchema = z.strictObject({
-  trap: z.literal("ssh-shell"),
-  ...base,
-  login: credentials,
-  /** 打ち込まれたコマンド（打たれた順） */
-  commands: z
-    .array(z.string().max(LIMITS.command))
-    .max(LIMITS.commands)
-    .refine(
-      (commands) =>
-        commands.reduce((sum, command) => sum + command.length, 0) <= LIMITS.commandsTotal,
-      {
-        message: `コマンドの長さの合計が ${LIMITS.commandsTotal} 文字を超えています`,
-      },
-    ),
-});
-
 /** 攻撃1件ぶんの記録。罠が作り、記録係が受け取ってためる。 */
 export const AttackRecordSchema = z
-  .discriminatedUnion("trap", [WordpressAttackSchema, SshTarpitAttackSchema, SshShellAttackSchema])
+  .discriminatedUnion("trap", [WordpressAttackSchema, SshTarpitAttackSchema])
   .refine((record) => record.startedAt <= record.endedAt, {
     message: "endedAt が startedAt より前です",
     path: ["endedAt"],
@@ -117,7 +93,6 @@ export const AttackRecordSchema = z
 
 export type WordpressAttack = z.infer<typeof WordpressAttackSchema>;
 export type SshTarpitAttack = z.infer<typeof SshTarpitAttackSchema>;
-export type SshShellAttack = z.infer<typeof SshShellAttackSchema>;
 export type AttackRecord = z.infer<typeof AttackRecordSchema>;
 
 /** 2つの型が同じかどうか。 */

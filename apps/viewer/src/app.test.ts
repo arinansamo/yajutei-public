@@ -103,13 +103,13 @@ const ROWS: Row[] = [
     sourceIp: "198.51.100.2",
     detail: wp("POST", "/wp-login.php", { username: "admin", password: "123456" }),
   },
-  // 日本時間 11/29 11:00
+  // 日本時間 11/29 11:00。今はもう無い罠の記録（ページは名前のまま出す）。HTTP でなくても、ログインを試していれば数える
   {
-    trap: "ssh-shell",
+    trap: "retired-trap",
     startedAt: "2026-11-29T02:00:00.000Z",
     heldMs: 5 * 60_000,
     sourceIp: "192.0.2.3",
-    detail: { login: { username: "root", password: "root" }, commands: ["uname -a"] },
+    detail: { login: { username: "root", password: "root" } },
   },
   // 日本時間 11/29 00:00 ちょうど（今日の始まり）
   {
@@ -141,7 +141,7 @@ describe("来客名簿のページ", () => {
       overflowCounted: 7,
       byTrap: [
         { trap: "wordpress", count: 3, heldMs: 2700 },
-        { trap: "ssh-shell", count: 1, heldMs: 5 * 60_000 },
+        { trap: "retired-trap", count: 1, heldMs: 5 * 60_000 },
         { trap: "ssh-tarpit", count: 1, heldMs: 60 * 60_000 },
       ],
     });
@@ -199,7 +199,7 @@ describe("来客名簿のページ", () => {
     const { reader } = setupDb(ROWS);
     const summary = readSummary(reader, { now: NOW, excludeSources: [] });
     expect(summary?.recent.map((visit) => visit.trap)).toEqual([
-      "ssh-shell",
+      "retired-trap",
       "wordpress",
       "wordpress",
       "ssh-tarpit",
@@ -315,11 +315,11 @@ describe("来客名簿のページ", () => {
           ),
         },
         {
-          trap: "ssh-shell",
+          trap: "retired-trap",
           startedAt: "2026-11-29T02:40:00.000Z",
           heldMs: 99_000,
           sourceIp: mine,
-          detail: { login: { username: "tester6", password: "tester6-pw" }, commands: [] },
+          detail: { login: { username: "tester6", password: "tester6-pw" } },
         },
       ],
       [

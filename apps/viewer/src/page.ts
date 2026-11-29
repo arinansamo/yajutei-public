@@ -25,7 +25,6 @@ const RANK_TEXT_MAX = 80;
 const TRAP_NAMES: Readonly<Record<string, string>> = {
   wordpress: "偽 WordPress",
   "ssh-tarpit": "SSH の時間稼ぎ",
-  "ssh-shell": "偽シェル",
 };
 
 /** 札ごとの見た目の名前（CSS のクラス）。 */

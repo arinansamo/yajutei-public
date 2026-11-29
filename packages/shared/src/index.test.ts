@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AttackRecordSchema, LIMITS } from "./index.ts";
+import { AttackRecordSchema } from "./index.ts";
 
 const tarpit = {
   trap: "ssh-tarpit",
@@ -10,7 +10,7 @@ const tarpit = {
 };
 
 describe("AttackRecordSchema", () => {
-  it("3 種類の罠の記録を受け付ける", () => {
+  it("どの罠の記録も受け付ける", () => {
     const records = [
       tarpit,
       {
@@ -22,12 +22,6 @@ describe("AttackRecordSchema", () => {
         status: 200,
         fakeRecords: 0,
         login: { username: "admin", password: "123456" },
-      },
-      {
-        ...tarpit,
-        trap: "ssh-shell",
-        login: { username: "root", password: "root" },
-        commands: ["uname -a"],
       },
     ];
     for (const record of records) {
@@ -77,13 +71,5 @@ describe("AttackRecordSchema", () => {
     ["ポートが範囲外", { ...tarpit, sourcePort: 65536 }],
   ])("%s記録は弾く", (_label, record) => {
     expect(AttackRecordSchema.safeParse(record).success).toBe(false);
-  });
-
-  it("偽シェルのコマンドは、数と合計の長さに上限がある", () => {
-    const shell = { ...tarpit, trap: "ssh-shell", login: { username: "a", password: "b" } };
-    const tooMany = Array.from({ length: LIMITS.commands + 1 }, () => "ls");
-    const tooLong = Array.from({ length: 100 }, () => "x".repeat(700));
-    expect(AttackRecordSchema.safeParse({ ...shell, commands: tooMany }).success).toBe(false);
-    expect(AttackRecordSchema.safeParse({ ...shell, commands: tooLong }).success).toBe(false);
   });
 });

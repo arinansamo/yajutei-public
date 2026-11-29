@@ -3,13 +3,11 @@ import { createApp } from "./app.ts";
 import { openStore, type Store, type StoreOptions } from "./store.ts";
 
 const record = {
-  trap: "ssh-shell",
+  trap: "ssh-tarpit",
   startedAt: "2026-11-29T01:00:00Z",
   endedAt: "2026-11-29T01:05:00Z",
   sourceIp: "::ffff:198.51.100.7",
   sourcePort: 22022,
-  login: { username: "root", password: "root" },
-  commands: ["uname -a", "cat /proc/cpuinfo"],
 };
 
 const stores: Store[] = [];
@@ -130,6 +128,6 @@ describe("GET /health", () => {
     await post(app, record);
     await post(app, record);
     const body = await (await app.request("/health")).json();
-    expect(body).toEqual({ ok: true, traps: ["wordpress", "ssh-tarpit", "ssh-shell"], records: 2 });
+    expect(body).toEqual({ ok: true, traps: ["wordpress", "ssh-tarpit"], records: 2 });
   });
 });

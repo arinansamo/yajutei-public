@@ -9,7 +9,7 @@ function http(method: string, path: string, triedLogin = false) {
 describe("攻撃らしさの札", () => {
   it("ログインの試みがあれば、どこを叩いていても「攻撃」", () => {
     expect(http("GET", "/", true)).toBe("攻撃");
-    // 偽シェルのように HTTP でない罠でも、ログインを試していれば攻撃
+    // SSH の時間稼ぎのように HTTP でない罠でも、ログインを試していれば攻撃
     expect(labelOf({ method: null, path: null, triedLogin: true })).toBe("攻撃");
   });
 
