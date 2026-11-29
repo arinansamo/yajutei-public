@@ -2,6 +2,8 @@ packages:
   - apps/*
   - packages/*
 
-# tsx が使う esbuild は、入れるときに自前のバイナリを用意するスクリプトを走らせる
 allowBuilds:
+  # tsx が使う esbuild は、入れるときに自前のバイナリを用意するスクリプトを走らせる
   esbuild: true
+  # lefthook の入れるときのスクリプトは git のフックを入れるだけ。フックは prepare で入れるので走らせない
+  lefthook: false

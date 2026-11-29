@@ -1,0 +1,17 @@
+# コミットの前: 変えたファイルだけを Biome で整形と lint にかけ、直したものをステージし直す。
+# 拡張子で絞らず、Biome が扱えないファイルは Biome 自身に飛ばさせる
+pre-commit:
+  commands:
+    biome:
+      run: pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {staged_files}
+      stage_fixed: true
+
+# push の前: 全体を検査する。.github/workflows/checks.yml でも同じ命令を回しているので、
+# 増減させるときは両方をそろえる。作業ツリー全体を見るので、コミットしていない変更も検査に入る
+pre-push:
+  parallel: true
+  commands:
+    check:
+      run: pnpm check
+    typecheck:
+      run: pnpm typecheck

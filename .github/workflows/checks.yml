@@ -1,0 +1,38 @@
+name: Checks
+
+# push の前に手元（lefthook の pre-push）で回している検査を、CI でも同じ命令で回す。
+# 手元の検査は --no-verify で飛ばせるうえ、1台の機械でしか確かめていない。
+# 増減させるときは lefthook.yml の pre-push とそろえる。
+#
+# main への push でも回す。CI が落ちていてもマージ自体は止まらないので、main が壊れたら気づけるように。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 同じ PR（または同じブランチ）へ続けて push したとき、古い実行は畳む。最後の1つだけ見ればよい。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pnpm の版は package.json の packageManager から読む（版を書く場所を1つにする）
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm typecheck
