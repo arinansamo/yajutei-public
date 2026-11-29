@@ -132,6 +132,19 @@ else
   fail "時間稼ぎ（$TARPIT 番）につながらない"
 fi
 
+# 7b. 2 つめの入口（サーバーでは世界向けの 22 番）からも、同じ時間稼ぎにつながる
+TARPIT_ALT="${TARPIT_ALT_PORT:-2223}"
+if exec 4<>"/dev/tcp/127.0.0.1/$TARPIT_ALT"; then
+  if IFS= read -r -t 15 line <&4 && [[ "$line" != SSH-* ]]; then
+    pass "2 つめの入口（$TARPIT_ALT 番）からも、名乗りの無い行が届く"
+  else
+    fail "2 つめの入口（$TARPIT_ALT 番）から、名乗りの無い行が届かない"
+  fi
+  exec 4>&-
+else
+  fail "2 つめの入口（$TARPIT_ALT 番）につながらない"
+fi
+
 # 8. 来客名簿のページが、手元から開け、外へは出られない
 VIEWER="http://127.0.0.1:${VIEWER_PORT:-3000}"
 page=$(curl -s -m 10 "$VIEWER/")

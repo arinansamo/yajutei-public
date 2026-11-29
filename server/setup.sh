@@ -9,10 +9,10 @@
 #   1. Oracle のコンソールでサーバーを作る。この時点では SSH（22 番）だけが世界に開いている
 #   2. 公開 IP の 22 番で入り、このスクリプトを流す（Tailscale も入る）
 #   3. サーバーで `sudo tailscale up --hostname=<名前>` を打ち、出た URL を開いて自分の Tailscale の網に入れる
-#   4. Tailscale の住所で SSH に入れることを確かめてから、Oracle のファイアウォール
-#      （VCN → Security → Default Security List → Security rules）で 22 番の決まりを外す。
-#      以後、本物の SSH は Tailscale の中からだけ
-#   5. 同じ画面で 80 番（罠の入口）を世界に開き、server/deploy.sh で罠を立ち上げる
+#   4. Tailscale の住所で SSH に入れることを確かめてから、Tailscale の住所でこのスクリプトをもう一度流す。
+#      本物の SSH が Tailscale の住所でだけ待ち受けるようになり、以後は Tailscale の中からだけ入れる
+#   5. server/deploy.sh で罠を立ち上げ（22 番も SSH の時間稼ぎに回す）、Oracle のファイアウォール
+#      （VCN → Security → Default Security List → Security rules）で 80・22・2222 番を世界に開く
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -128,6 +128,40 @@ if ! command -v tailscale >/dev/null; then
     -o /etc/apt/sources.list.d/tailscale.list
   apt-get update
   apt-get install -y tailscale
+fi
+
+# ---- 本物の SSH は、Tailscale の住所でだけ待ち受ける ----
+# 世界から来る 22 番は、SSH の時間稼ぎに回す（docker/compose.yaml の TARPIT_ALT_*）。そのため本物の SSH は、
+# すべての住所ではなく、Tailscale の住所の 22 番だけで待ち受ける。
+# Ubuntu 24.04 では ssh.socket が待ち受けを持ち、sshd の ListenAddress から待ち受け先を作る。
+# ssh.socket は FreeBind なので、起動した直後で Tailscale の住所がまだ無くても待ち受けられる。
+# tailscale up の前（住所がまだ無い）なら飛ばす。tailscale up のあとに、もう一度流す
+TS_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
+SSHD_CONF=/etc/ssh/sshd_config.d/60-yajutei-tailscale-only.conf
+if [ -n "$TS_IP" ]; then
+  WANT="ListenAddress ${TS_IP}"
+  if [ "$(cat "$SSHD_CONF" 2>/dev/null)" != "$WANT" ]; then
+    printf '%s\n' "$WANT" > "$SSHD_CONF"
+    # Tailscale の住所で待ち受け、すべての住所（0.0.0.0・[::]）では待ち受けなくなったかを確かめる。
+    # そうなっていなければ元に戻す（入れなくなるのを避ける）。22 番の時間稼ぎ（docker-proxy）は、住所が別なので数えない。
+    # 途中で失敗しても、必ず下の確かめと巻き戻しまで進むように、ここでは止めない
+    listening=""
+    if sshd -t; then
+      systemctl daemon-reload || true
+      systemctl restart ssh.socket || true
+      listening="$(ss -Hltn 'sport = :22' | awk '{print $4}' || true)"
+    fi
+    if ! grep -qx "${TS_IP}:22" <<<"$listening" || grep -Eqx '(0\.0\.0\.0|\*|\[::\]):22' <<<"$listening"; then
+      rm -f "$SSHD_CONF"
+      systemctl daemon-reload || true
+      systemctl restart ssh.socket || true
+      echo "本物の SSH を Tailscale の住所だけで待ち受けられなかったので、元に戻しました（待ち受け: ${listening:-なし}）" >&2
+      echo "戻したあとの 22 番の待ち受け: $(ss -Hltn 'sport = :22' | awk '{print $4}' | tr '\n' ' ' || true)" >&2
+      exit 1
+    fi
+  fi
+else
+  echo "Tailscale の住所がまだ無いので、本物の SSH はすべての住所で待ち受けたままです。tailscale up のあとに、もう一度流してください"
 fi
 
 echo "整いました: $(docker --version) / $(docker compose version)"
