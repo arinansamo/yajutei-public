@@ -134,6 +134,180 @@ systemctl daemon-reload
 systemctl enable yajutei-egress-firewall.service
 systemctl restart yajutei-egress-firewall.service
 
+# ---- 記録の DB の毎日のバックアップ（Oracle の Object Storage） ----
+# サーバーが回収されたり壊れたりしても記録を失わないよう、毎日 1 回、DB の控えを Object Storage のバケットに置く。
+# サーバーには鍵を置かない。Oracle のインスタンス・プリンシパル（このサーバー自身を身分証にする仕組み）で書き込む。
+# そのため Oracle のコンソールで、先に次を用意しておく（server/BACKUP.md）:
+#   - バケット yajutei-backup（公開しない）
+#   - このサーバーだけを含む動的グループと、そのグループがこのバケットの中身だけを扱えるポリシー
+# 書き込みは、Oracle の公式の Python SDK（oci）を、このための仮想環境に入れて使う
+apt-get install -y python3-venv zstd >/dev/null
+if [ ! -x /opt/yajutei-backup/venv/bin/python ]; then
+  python3 -m venv /opt/yajutei-backup/venv
+fi
+# この仮想環境は Oracle のバケットへ書き込める身分で動くので、依存まで含めて版を固定し、流すたびに勝手に変わらないようにする。
+# ハッシュでは固定しない。CPU の種類（AMD と Arm）で落ちてくるファイルが違い、引っ越すとハッシュが合わなくなるため。
+# 版を上げるときは、新しい版を入れた仮想環境の pip freeze の結果で、ここを書き換えて流し直す
+cat > /opt/yajutei-backup/requirements.txt <<'REQ'
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+asn1crypto==1.5.1
+attrs==26.1.0
+certifi==2026.11.20
+cffi==2.1.1
+circuitbreaker==2.1.3
+crc32c==2.8
+cryptography==50.0.2
+frozenlist==1.8.0
+idna==3.20
+multidict==7.2.1
+oci==2.193.0
+propcache==0.5.4
+pycparser==3.12
+PyJWT==2.15.1
+pyOpenSSL==26.4.0
+python-dateutil==2.9.0.post0
+python-pkcs11==0.9.4
+pytz==2026.6
+six==1.17.0
+typing_extensions==4.16.0
+urllib3==2.8.0
+yarl==1.25.1
+REQ
+/opt/yajutei-backup/venv/bin/pip install --quiet --no-deps -r /opt/yajutei-backup/requirements.txt
+install -d -m 755 /etc/yajutei
+if [ ! -e /etc/yajutei/backup.env ]; then
+  cat > /etc/yajutei/backup.env <<'ENV'
+# 控えを置くバケットと、残す数（新しいものから）
+BACKUP_BUCKET=yajutei-backup
+BACKUP_KEEP=14
+# 控えの大きさの合計の上限（バイト）。Always Free の Object Storage は 10 GiB までなので、余裕を見て 8 GiB。
+# 置く前に、新しい控えと合わせてこれに収まるよう古いものから消す（いまある中でいちばん新しいものは、10 GiB に収まるかぎり残す）
+BACKUP_MAX_BYTES=8589934592
+ENV
+fi
+cat > /opt/yajutei-backup/upload.py <<'PY'
+"""記録の DB の控え（圧縮したファイル）を Object Storage に置き、古いものを消す（server/setup.sh が置いたもの）。
+
+使い方: upload.py <控えのファイル>
+バケット・残す数・大きさの合計の上限は、環境変数 BACKUP_BUCKET・BACKUP_KEEP・BACKUP_MAX_BYTES。
+このサーバー自身を身分証にして書き込む（鍵は使わない）。
+"""
+import os
+import sys
+
+import oci
+
+PREFIX = "attacks-"
+# Always Free の Object Storage の枠。これを超えるとお金がかかる側になるので、一瞬でも超えないようにする
+FREE_BYTES = 10 * 1024**3
+
+
+def main() -> None:
+    path = sys.argv[1]
+    bucket = os.environ["BACKUP_BUCKET"]
+    keep = max(1, int(os.environ.get("BACKUP_KEEP", "14")))
+    max_bytes = min(int(os.environ.get("BACKUP_MAX_BYTES", str(8 * 1024**3))), FREE_BYTES)
+    new_size = os.path.getsize(path)
+    if new_size > max_bytes:
+        sys.exit(f"控えが大きすぎて置けません: {new_size / 1024**3:.1f} GiB（上限 {max_bytes / 1024**3:.0f} GiB）")
+    signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+    client = oci.object_storage.ObjectStorageClient(config={"region": signer.region}, signer=signer)
+    namespace = client.get_namespace().data
+
+    # 置く前に、新しい控えの分の場所を空けておく（置いた直後に枠を超えないように）。
+    # 控えの名前は時刻で始まるので、名前の並びがそのまま古い順になる。新しいものから、
+    # 新しい控えと合わせて keep 個まで、かつ合計が max_bytes に収まる分だけ残し、ほかは消す。
+    # 置くのに失敗しても控えが 1 つも無くならないよう、いまある中でいちばん新しいものは、枠に収まるかぎり残す
+    objects = oci.pagination.list_call_get_all_results(
+        client.list_objects, namespace, bucket, prefix=PREFIX, fields="name,size"
+    ).data.objects
+    kept = 1
+    kept_bytes = new_size
+    for index, obj in enumerate(sorted(objects, key=lambda o: o.name, reverse=True)):
+        size = obj.size or 0
+        newest_fits = index == 0 and kept_bytes + size <= FREE_BYTES
+        if newest_fits or (kept < keep and kept_bytes + size <= max_bytes):
+            kept += 1
+            kept_bytes += size
+            continue
+        client.delete_object(namespace, bucket, obj.name)
+        print(f"古い控えを消しました: {bucket}/{obj.name}")
+
+    # 大きなファイルは分けて送る（途中で切れても、その分けた単位からやり直せる）
+    name = os.path.basename(path)
+    oci.object_storage.UploadManager(client).upload_file(namespace, bucket, name, path)
+    print(f"置きました: {bucket}/{name}")
+    print(f"残した控え: {kept} 個、合計 {kept_bytes / 1024**2:.1f} MiB（上限 {max_bytes / 1024**3:.0f} GiB）")
+
+
+if __name__ == "__main__":
+    main()
+PY
+cat > /usr/local/sbin/yajutei-backup <<'SH'
+#!/bin/sh
+# 記録の DB の控えを取り、Object Storage に置く（server/setup.sh が置いたもの）
+#   1. 記録係の箱の中で、SQLite の VACUUM INTO で書き込み中でも崩れない写しを取る
+#   2. zstd で圧縮し、時刻の入った名前にする
+#   3. Object Storage の古いものを消して場所を空けてから、新しい控えを置く
+# 写し（DB と同じ大きさ）と圧縮したもの（たいていは小さいが、最悪で同じ大きさ）が、いっとき同じディスクに増える。
+# ディスクを埋めて Ubuntu ごと止めないよう、空きが足りなければ、その日は控えを取らずにやめる
+set -eu
+. /etc/yajutei/backup.env
+export BACKUP_BUCKET BACKUP_KEEP BACKUP_MAX_BYTES
+DATA_DIR=/srv/yajutei/data
+SNAPSHOT=.backup-snapshot.sqlite
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+rm -f "$DATA_DIR/$SNAPSHOT"
+DB_BYTES="$(du -cb "$DATA_DIR/attacks.sqlite" "$DATA_DIR/attacks.sqlite-wal" 2>/dev/null | tail -n 1 | cut -f1)"
+NEED_BYTES=$((DB_BYTES * 2 + 1024 * 1024 * 1024))
+FREE_BYTES="$(df -B1 --output=avail "$DATA_DIR" | tail -n 1 | tr -d ' ')"
+if [ "$FREE_BYTES" -lt "$NEED_BYTES" ]; then
+  echo "ディスクの空きが足りないので、控えを取りません（空き $((FREE_BYTES / 1048576)) MiB、要る分 $((NEED_BYTES / 1048576)) MiB）" >&2
+  exit 1
+fi
+# 圧縮したものは、写しと同じディスク（空きを確かめた側）に置く
+WORK="$(mktemp -d /srv/yajutei/.backup-work.XXXXXX)"
+trap 'rm -rf "$WORK" "$DATA_DIR/$SNAPSHOT"' EXIT
+docker exec yajutei-recorder-1 node -e '
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(process.env.DB_PATH);
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("VACUUM INTO \x27/data/'"$SNAPSHOT"'\x27");
+  db.close();
+'
+zstd -q -19 "$DATA_DIR/$SNAPSHOT" -o "$WORK/attacks-$STAMP.sqlite.zst"
+echo "控えを取りました: $(du -h "$DATA_DIR/$SNAPSHOT" | cut -f1) → 圧縮して $(du -h "$WORK/attacks-$STAMP.sqlite.zst" | cut -f1)"
+/opt/yajutei-backup/venv/bin/python /opt/yajutei-backup/upload.py "$WORK/attacks-$STAMP.sqlite.zst"
+SH
+chmod 755 /usr/local/sbin/yajutei-backup
+cat > /etc/systemd/system/yajutei-backup.service <<'UNIT'
+[Unit]
+Description=yajutei: back up the attack records DB to Object Storage
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yajutei-backup
+UNIT
+# 毎日、日本時間の 3 時半ごろ（UTC の 18:30）。止まっていた日の分は、起きたときに取る
+cat > /etc/systemd/system/yajutei-backup.timer <<'UNIT'
+[Unit]
+Description=yajutei: daily backup of the attack records DB
+
+[Timer]
+OnCalendar=*-*-* 18:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now yajutei-backup.timer
+
 # ---- Tailscale ----
 # 本物の SSH を Tailscale の中だけに閉じ込めるために入れる。Docker と同じく、公式の配布元を登録して apt で入れる。
 # 網に入れる（tailscale up）のは、自分のアカウントでの承認が要るので、このスクリプトではしない
