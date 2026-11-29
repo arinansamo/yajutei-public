@@ -1,7 +1,15 @@
 import { LIMITS, type WordpressAttack } from "@yajutei/shared";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { stream } from "hono/streaming";
 import type { Reporter } from "../recorder-client.ts";
+import {
+  firstRowId,
+  LEAKED_LIST_PATHS,
+  leakedListHead,
+  leakedListRow,
+  ROW_INTERVALS_MS,
+} from "./leaked-list.ts";
 import {
   homePage,
   loginError,
@@ -26,6 +34,19 @@ export type WordpressTrapOptions = {
   source: (c: Context) => Source | null;
   /** 今の時刻（テストでは差し替える） */
   now?: () => Date;
+  /** 漏れた名簿を流すときの決まり（テストでは短くする） */
+  leakedList?: {
+    /** 1 行ごとの待ち時間（ミリ秒）。順に繰り返す */
+    intervalsMs?: readonly number[];
+    /** 同時に流す数の上限。超えたら、ふつうの 404 を返す */
+    maxStreams?: number;
+    /** 1 本を流す長さの上限（ミリ秒）。過ぎたら流し終える */
+    maxDurationMs?: number;
+    /** 流し始める番号を散らすための乱数 */
+    random?: () => number;
+  };
+  /** 罠を止めるときの合図。合図が来たら、流している名簿を流し終えて記録を送る */
+  stopSignal?: AbortSignal;
 };
 
 /**
@@ -49,8 +70,17 @@ function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
 
+/** 記録の中身のうち、応答が終わってから決まるもの。 */
+type Outcome = { status: number; fakeRecords: number };
+
 /** リクエストごとに、記録に足す中身を置いておく場所。 */
-type Variables = { login: WordpressAttack["login"] };
+type Variables = {
+  login: WordpressAttack["login"];
+  /** 記録を送る。流し続ける応答は、終わったときに自分で呼ぶ */
+  finish: (outcome: Outcome) => void;
+  /** true なら、応答を返した時点では記録を送らない（流し終えたときに finish を呼ぶ） */
+  deferred: boolean;
+};
 
 /**
  * 偽 WordPress の罠を組み立てる。どのリクエストにも WordPress らしい応答を返し、1件ずつ記録係へ送る。
@@ -60,36 +90,47 @@ type Variables = { login: WordpressAttack["login"] };
  */
 export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Variables: Variables }> {
   const { report, source, now = () => new Date() } = options;
+  const {
+    intervalsMs: givenIntervalsMs = ROW_INTERVALS_MS,
+    maxStreams = 200,
+    maxDurationMs = 6 * 60 * 60 * 1000,
+    random = Math.random,
+  } = options.leakedList ?? {};
+  // 空の一覧だと待たずに書き続けてしまうので、既定に戻す
+  const intervalsMs = givenIntervalsMs.length > 0 ? givenIntervalsMs : ROW_INTERVALS_MS;
+  const { stopSignal } = options;
+  let activeStreams = 0;
   const app = new Hono<{ Variables: Variables }>();
 
   // すべてのリクエストを記録し、本物らしい見出しを付ける
   app.use(async (c, next) => {
     const startedAt = now();
+    // 送り元が分からないものは、記録すると集計が歪むので送らない
+    const from = source(c);
+    const url = new URL(c.req.url);
+    const ua = c.req.header("user-agent");
     c.set("login", null);
+    c.set("deferred", false);
+    c.set("finish", ({ status, fakeRecords }) => {
+      if (from === null) return;
+      report({
+        trap: "wordpress",
+        startedAt: startedAt.toISOString(),
+        endedAt: now().toISOString(),
+        sourceIp: from.ip,
+        sourcePort: from.port,
+        method: clip(c.req.method, 16),
+        path: clip(`${url.pathname}${url.search}`, LIMITS.path),
+        userAgent: ua === undefined ? null : clip(ua, LIMITS.userAgent),
+        status,
+        fakeRecords,
+        login: c.get("login"),
+      });
+    });
     await next();
     c.header("Server", SERVER_HEADER);
     c.header("X-Powered-By", POWERED_BY_HEADER);
-    // 送り元が分からないものは、記録すると集計が歪むので送らない
-    const from = source(c);
-    if (from === null) return;
-    const { ip, port } = from;
-    const url = new URL(c.req.url);
-    report({
-      trap: "wordpress",
-      startedAt: startedAt.toISOString(),
-      endedAt: now().toISOString(),
-      sourceIp: ip,
-      sourcePort: port,
-      method: clip(c.req.method, 16),
-      path: clip(`${url.pathname}${url.search}`, LIMITS.path),
-      userAgent: (() => {
-        const ua = c.req.header("user-agent");
-        return ua === undefined ? null : clip(ua, LIMITS.userAgent);
-      })(),
-      status: c.res.status,
-      fakeRecords: 0,
-      login: c.get("login"),
-    });
+    if (!c.get("deferred")) c.get("finish")({ status: c.res.status, fakeRecords: 0 });
   });
 
   app.use(
@@ -160,6 +201,49 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
       { id: 6, name: "遠野", slug: "tono", description: "", link: "/author/tono/" },
     ]),
   );
+
+  // 漏れた名簿のふりをするファイル。偽の個人情報を 1 行ずつゆっくり、終わらずに流す
+  app.get("*", async (c, next) => {
+    const format = LEAKED_LIST_PATHS.get(new URL(c.req.url).pathname);
+    if (format === undefined) return next();
+    // 同時に流す数を超えたら、ふつうの 404（流す本数で罠のメモリと接続を使い切らせない）
+    if (activeStreams >= maxStreams) return next();
+    activeStreams++;
+    c.set("deferred", true);
+    const finish = c.get("finish");
+    const startedAt = Date.now();
+    c.header(
+      "Content-Type",
+      format === "csv" ? "text/csv; charset=UTF-8" : "application/sql; charset=UTF-8",
+    );
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="${new URL(c.req.url).pathname.split("/").pop()}"`,
+    );
+    c.header("Cache-Control", "no-store");
+    return stream(c, async (s) => {
+      let rows = 0;
+      let done = false;
+      const end = () => {
+        if (done) return;
+        done = true;
+        activeStreams--;
+        finish({ status: 200, fakeRecords: rows });
+      };
+      s.onAbort(end);
+      try {
+        await s.write(leakedListHead(format));
+        const first = firstRowId(random);
+        while (!s.aborted && !stopSignal?.aborted && Date.now() - startedAt < maxDurationMs) {
+          await s.write(leakedListRow(format, first + rows));
+          rows++;
+          await s.sleep(intervalsMs[rows % intervalsMs.length] ?? ROW_INTERVALS_MS[0]);
+        }
+      } finally {
+        end();
+      }
+    });
+  });
 
   app.notFound((c) => c.html(notFoundPage(), 404));
   app.onError((_error, c) => c.html(serverErrorPage(), 500));
