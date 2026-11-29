@@ -19,7 +19,8 @@ export default defineConfig({
         "packages/shared/src/**/*.ts",
       ],
       // 各アプリの index.ts は、環境変数を読んで起動するだけの入口。Docker で立ち上げて確かめる（docker/smoke.sh）
-      exclude: ["**/*.test.ts", "apps/*/src/index.ts"],
+      // index.ts と *-cli.ts は、部品を組んで立ち上げるだけの入口（中身は部品の側でテストする）
+      exclude: ["**/*.test.ts", "apps/*/src/index.ts", "apps/*/src/*-cli.ts"],
       // 画面に表、CI のまとめ用に同じ表を coverage/coverage.txt に、細かく見る用に HTML を出す
       reporter: ["text", ["text", { file: "coverage.txt" }], "html"],
       // 下限。入れたときの値（行 98%・文 96%・分岐 93%・関数 91%）から少しだけ下げた数にして、

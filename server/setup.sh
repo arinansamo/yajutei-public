@@ -256,6 +256,9 @@ cat > /usr/local/sbin/yajutei-backup <<'SH'
 set -eu
 . /etc/yajutei/backup.env
 export BACKUP_BUCKET BACKUP_KEEP BACKUP_MAX_BYTES
+# 古い記録の引っ越し（yajutei-archive）と同時に動かないよう、同じ鍵（ロック）を順番に取る
+exec 9>/run/yajutei-db.lock
+flock -w 7200 9
 DATA_DIR=/srv/yajutei/data
 SNAPSHOT=.backup-snapshot.sqlite
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -307,6 +310,233 @@ WantedBy=timers.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now yajutei-backup.timer
+
+# ---- 古い記録の引っ越し（満杯を防ぐ） ----
+# 記録の DB の使い具合（空きページを除いた大きさ ÷ 上限）を 1 時間ごとに見て、線を超えていたら、
+# 古い生の記録を Object Storage のアーカイブ（Archive Storage の層。Always Free で 10 GiB。バックアップの枠とは別）へ移し、DB から消す。
+# 画面の数字は消さない集計表から出しているので、変わらない。生の記録も、アーカイブに全部残る（server/BACKUP.md）。
+# 置き場は、バックアップと同じバケット yajutei-backup の archive/ の下。バックアップの片付けは attacks- で始まる名前だけを見るので、アーカイブは消さない
+if [ ! -e /etc/yajutei/archive.env ]; then
+  cat > /etc/yajutei/archive.env <<'ENV'
+# 使い具合がこの割合を超えたら引っ越しを始め、この割合まで下げる
+ARCHIVE_START_RATIO=0.5
+ARCHIVE_TARGET_RATIO=0.3
+# アーカイブを置く場所と層
+ARCHIVE_PREFIX=archive/
+ARCHIVE_TIER=Archive
+# アーカイブの大きさの合計の上限（バイト）。Always Free の Archive Storage は 10 GiB までなので、余裕を見て 9 GiB。
+# 超えるときは置かずにやめる（アーカイブは消さない。Archive Storage は早く消すと最低保管期間の分の料金が要るため）
+ARCHIVE_MAX_BYTES=9663676416
+ENV
+fi
+# 引っ越しの覚え書き（消し待ち）の置き場
+install -d -m 755 /var/lib/yajutei
+cat > /opt/yajutei-backup/archive_upload.py <<'PY'
+"""古い記録の引っ越しのファイル（圧縮したもの）を、Object Storage のアーカイブに置く（server/setup.sh が置いたもの）。
+
+使い方: archive_upload.py <ファイル>
+        archive_upload.py --exists <置いた名前> <大きさ>   その大きさで置き場にあれば 0、無ければ 3、大きさが違えば 4 で終わる（ほかの失敗は 1）
+バケットは BACKUP_BUCKET、置き場と層と大きさの上限は ARCHIVE_PREFIX・ARCHIVE_TIER・ARCHIVE_MAX_BYTES。
+置いたあと、置いたものの大きさが手元と合うことを確かめる。合わなければ失敗にする（呼んだ側は DB から消さない）。
+"""
+import os
+import sys
+
+import oci
+
+# Always Free の Archive Storage の枠
+FREE_BYTES = 10 * 1024**3
+
+
+def main() -> None:
+    bucket = os.environ["BACKUP_BUCKET"]
+    prefix = os.environ.get("ARCHIVE_PREFIX", "archive/")
+    tier = os.environ.get("ARCHIVE_TIER", "Archive")
+    max_bytes = min(int(os.environ.get("ARCHIVE_MAX_BYTES", str(9 * 1024**3))), FREE_BYTES)
+    signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+    client = oci.object_storage.ObjectStorageClient(config={"region": signer.region}, signer=signer)
+    namespace = client.get_namespace().data
+
+    if sys.argv[1] == "--exists":
+        name = sys.argv[2]
+        expected = int(sys.argv[3])
+        try:
+            head = client.head_object(namespace, bucket, name)
+        except oci.exceptions.ServiceError as error:
+            if error.status == 404:
+                print(f"アーカイブに見当たりません: {bucket}/{name}")
+                sys.exit(3)
+            raise
+        size = int(head.headers["content-length"])
+        if size != expected:
+            print(f"アーカイブにありますが、大きさ（{size}）が覚え書き（{expected}）と合いません: {bucket}/{name}")
+            sys.exit(4)
+        print(f"アーカイブにあります: {bucket}/{name}")
+        return
+
+    path = sys.argv[1]
+
+    objects = oci.pagination.list_call_get_all_results(
+        client.list_objects, namespace, bucket, prefix=prefix, fields="name,size"
+    ).data.objects
+    used = sum(o.size or 0 for o in objects)
+    size = os.path.getsize(path)
+    if used + size > max_bytes:
+        sys.exit(
+            f"アーカイブの枠が足りないので置きません（いま {used / 1024**2:.1f} MiB、"
+            f"新しく {size / 1024**2:.1f} MiB、上限 {max_bytes / 1024**3:.0f} GiB）"
+        )
+    name = prefix + os.path.basename(path)
+    oci.object_storage.UploadManager(client).upload_file(namespace, bucket, name, path, storage_tier=tier)
+    placed = int(client.head_object(namespace, bucket, name).headers["content-length"])
+    if placed != size:
+        sys.exit(f"置いたものの大きさ（{placed}）が、手元（{size}）と合いません: {bucket}/{name}")
+    print(f"アーカイブに置きました: {bucket}/{name}（{tier}、{size / 1024**2:.1f} MiB。アーカイブの合計 {(used + size) / 1024**2:.1f} MiB）")
+
+
+if __name__ == "__main__":
+    main()
+PY
+cat > /usr/local/sbin/yajutei-archive <<'SH'
+#!/bin/sh
+# 記録の DB の使い具合を見て、線を超えていたら古い記録を Object Storage のアーカイブへ引っ越す（server/setup.sh が置いたもの）
+#   1. 記録係の箱の中で使い具合を測り、どこまで引っ越すかを決める（線より下なら何もしない）
+#   2. 引っ越す記録を別の SQLite のファイルへ写し、zstd で圧縮する
+#   3. アーカイブに置き、置いたものの大きさが合うことを確かめる
+#   4. 写した件数と合うことを確かめてから、DB から消す（どこかで失敗したら消さない）
+# 置いたあとで消すのに失敗すると、次の回に同じ範囲をもう一度置いて、アーカイブに重なって増えてしまう。
+# そうならないよう、置けたら「消し待ち」の覚え書き（状態ファイル）を残し、消し終えたら消す。
+# 次の回の初めに覚え書きがあれば、新しく置かずに、アーカイブにあることを確かめてから続きを消すだけにする。
+# アーカイブに見当たらなければ、消さずに失敗にする（journal で気づけるように）
+# 試すときは ARCHIVE_DB_PATH（箱の中の DB の場所）で写しの DB に、ARCHIVE_ENV_FILE で別の決まりのファイルに、
+# ARCHIVE_STATE_FILE で別の覚え書きに向けられる
+set -eu
+. /etc/yajutei/backup.env
+. "${ARCHIVE_ENV_FILE:-/etc/yajutei/archive.env}"
+export BACKUP_BUCKET ARCHIVE_PREFIX ARCHIVE_TIER ARCHIVE_MAX_BYTES
+# 毎日のバックアップと同時に動かないよう、同じ鍵（ロック）を順番に取る
+exec 9>/run/yajutei-db.lock
+flock -w 7200 9
+DATA_DIR=/srv/yajutei/data
+DB_ENV=""
+if [ -n "${ARCHIVE_DB_PATH:-}" ]; then DB_ENV="-e DB_PATH=$ARCHIVE_DB_PATH"; fi
+run() {
+  # shellcheck disable=SC2086
+  docker exec -e ARCHIVE_START_RATIO="$ARCHIVE_START_RATIO" -e ARCHIVE_TARGET_RATIO="$ARCHIVE_TARGET_RATIO" \
+    $DB_ENV yajutei-recorder-1 node src/archive-cli.ts "$@"
+}
+field() { printf '%s' "$1" | python3 -c "import json, sys; print(json.load(sys.stdin)['$2'])"; }
+upload() { /opt/yajutei-backup/venv/bin/python /opt/yajutei-backup/archive_upload.py "$@"; }
+STATE="${ARCHIVE_STATE_FILE:-/var/lib/yajutei/archive-pending}"
+# 覚え書きの置き場は setup.sh が作る。ここでは無いときだけ作り、すでにある場所の権限は変えない（/tmp などを指しても壊さないように）
+mkdir -p "$(dirname "$STATE")"
+
+# 前の回の覚え書きがあれば、まずその始末をする。覚え書きは「置く前」に書き、消し終えたら消す。
+#   - アーカイブに、覚え書きの大きさのとおり置けている: 続きを消すだけで終わる（同じ範囲を重ねて置かない）
+#   - 置けていない（無い・大きさが違う）: 消すのは置けたあとだけなので、DB からはまだ何も消えていないはず。
+#     それを確かめてから覚え書きを捨て、ふつうの引っ越しに進む（もう一度置く）。減っていたら、消さずに失敗にする
+#   - アーカイブを確かめられなかった（通信のエラーなど）: 何もせずに失敗にする（次の回にやり直す）
+if [ -e "$STATE" ]; then
+  PENDING_NAME="" PENDING_CUTOFF="" PENDING_ROWS="" PENDING_SIZE=""
+  read -r PENDING_NAME PENDING_CUTOFF PENDING_ROWS PENDING_SIZE < "$STATE" || true
+  for value in "$PENDING_CUTOFF" "$PENDING_ROWS" "$PENDING_SIZE"; do
+    case "$value" in
+      '' | *[!0-9]*)
+        echo "覚え書きが壊れています: $STATE（中身: $(cat "$STATE")）" >&2
+        exit 1
+        ;;
+    esac
+  done
+  echo "前の回の覚え書きがあります: ${PENDING_NAME}（番号 ${PENDING_CUTOFF} まで、${PENDING_ROWS} 件）"
+  set +e
+  upload --exists "$PENDING_NAME" "$PENDING_SIZE"
+  EXISTS=$?
+  set -e
+  case "$EXISTS" in
+    0)
+      DELETED="$(run delete "$PENDING_CUTOFF" "$PENDING_ROWS" resume)"
+      rm -f "$STATE"
+      echo "続きを消しました: $(field "$DELETED" deleted) 件"
+      exit 0
+      ;;
+    3 | 4)
+      LEFT="$(field "$(run count "$PENDING_CUTOFF")" rows)"
+      if [ "$LEFT" != "$PENDING_ROWS" ]; then
+        echo "アーカイブに置けていないのに、DB の記録が減っています（${PENDING_ROWS} 件 → ${LEFT} 件）。消さずに止めます" >&2
+        exit 1
+      fi
+      rm -f "$STATE"
+      if [ "$EXISTS" = 4 ]; then
+        echo "大きさの合わないものがアーカイブに残っています（手で片付けてください。server/BACKUP.md）: ${PENDING_NAME}" >&2
+      fi
+      echo "前の回は置けていなかったので、覚え書きを捨てて、もう一度引っ越します"
+      ;;
+    *)
+      echo "アーカイブを確かめられなかったので、何もしません（次の回にやり直します）" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+PLAN="$(run plan)"
+PERCENT="$(printf '%s' "$PLAN" | python3 -c "import json, sys; print(f\"{json.load(sys.stdin)['ratio'] * 100:.1f}\")")"
+if [ "$(field "$PLAN" action)" = none ]; then
+  echo "使い具合 ${PERCENT}%: 引っ越しは要りません"
+  exit 0
+fi
+CUTOFF="$(field "$PLAN" cutoffId)"
+ROWS="$(field "$PLAN" rows)"
+echo "使い具合 ${PERCENT}%: 番号 ${CUTOFF} までの ${ROWS} 件を引っ越します"
+
+# 写しと圧縮したものが、いっとき同じディスクに増える。空きが足りなければやめる（ディスクを埋めない）
+NEED_BYTES="$(printf '%s' "$PLAN" | python3 -c "import json, sys; print(int(json.load(sys.stdin)['bytesToFree'] * 2) + 1024**3)")"
+FREE_BYTES="$(df -B1 --output=avail "$DATA_DIR" | tail -n 1 | tr -d ' ')"
+if [ "$FREE_BYTES" -lt "$NEED_BYTES" ]; then
+  echo "ディスクの空きが足りないので、引っ越しません（空き $((FREE_BYTES / 1048576)) MiB、要る分 $((NEED_BYTES / 1048576)) MiB）" >&2
+  exit 1
+fi
+
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+ARCHIVE_FILE=".archive-$STAMP.sqlite"
+WORK="$(mktemp -d /srv/yajutei/.archive-work.XXXXXX)"
+trap 'rm -rf "$WORK" "$DATA_DIR/$ARCHIVE_FILE"' EXIT
+EXPORTED="$(run export "$CUTOFF" "/data/$ARCHIVE_FILE")"
+EXPORTED_ROWS="$(field "$EXPORTED" rows)"
+NAME="attacks-upto-$CUTOFF-$STAMP.sqlite.zst"
+zstd -q -19 "$DATA_DIR/$ARCHIVE_FILE" -o "$WORK/$NAME"
+# 覚え書きは置く前に書く（置いたあと、書く前に落ちても、次の回に重ねて置かないように）
+printf '%s %s %s %s\n' "${ARCHIVE_PREFIX}${NAME}" "$CUTOFF" "$EXPORTED_ROWS" "$(stat -c %s "$WORK/$NAME")" > "$STATE"
+upload "$WORK/$NAME"
+DELETED="$(run delete "$CUTOFF" "$EXPORTED_ROWS")"
+rm -f "$STATE"
+echo "DB から消しました: $(field "$DELETED" deleted) 件（$(field "$EXPORTED" firstStartedAt) 〜 $(field "$EXPORTED" lastStartedAt)）"
+echo "引っ越したあとの使い具合: $(printf '%s' "$(run plan)" | python3 -c "import json, sys; print(f\"{json.load(sys.stdin)['ratio'] * 100:.1f}\")")%"
+SH
+chmod 755 /usr/local/sbin/yajutei-archive
+cat > /etc/systemd/system/yajutei-archive.service <<'UNIT'
+[Unit]
+Description=yajutei: move old attack records to Object Storage archive when the DB fills up
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yajutei-archive
+UNIT
+cat > /etc/systemd/system/yajutei-archive.timer <<'UNIT'
+[Unit]
+Description=yajutei: hourly check of the attack records DB usage
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now yajutei-archive.timer
 
 # ---- Tailscale ----
 # 本物の SSH を Tailscale の中だけに閉じ込めるために入れる。Docker と同じく、公式の配布元を登録して apt で入れる。
