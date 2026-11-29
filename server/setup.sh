@@ -71,6 +71,12 @@ systemctl enable --now docker
 # 合言葉なしで sudo できるので、ここで新しく増える力は無い。入り口の SSH は Tailscale の中だけに閉じる
 usermod -aG docker ubuntu
 
+# ---- 記録の DB の置き場所 ----
+# 記録係の箱の中の node（番号 1000）が書けて、ubuntu などほかのユーザーも読めるフォルダにする。
+# Docker の外のふつうのフォルダなので、VS Code の Remote - SSH などでも実物が見える
+install -d -m 755 /srv/yajutei
+install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
+
 # ---- 入口（edge）の外向きを、ホストのファイアウォールで閉じる ----
 # docker/compose.yaml の internet ネットワーク（ホスト側の差し口 yajutei-inet）から外へ向かう
 # 新しい通信を落とす。世界から edge へ来た通信への返事は「新しい通信」ではないので通る。

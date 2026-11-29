@@ -13,7 +13,9 @@
 # - front と back はどちらも internal（外へ出る道の無いネットワーク）。
 #   罠と記録係は外（インターネット）へ一切出られず、罠が届くのは edge と記録係だけ
 # - 記録係はどのポートも開かない。edge からも届かない（back にいないので）
-# - 記録の SQLite は recorder-data ボリュームに置く。コンテナを作り直しても消えない
+# - 記録の SQLite は、Docker の外の /srv/yajutei/data/attacks.sqlite に置く（RECORDER_DATA_DIR で変えられる）。
+#   コンテナを作り直しても、down しても消えない。フォルダは先に作り、番号 1000 の持ち物にしておく:
+#     sudo install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
 
 name: yajutei
 
@@ -73,7 +75,9 @@ services:
       # 同じ送り元（IPv6 は /64）の記録を、1 日に中身ごとためる件数。超えた分は件数だけ数える
       PER_SOURCE_DAILY_LIMIT: "10000"
     volumes:
-      - recorder-data:/data
+      # 記録の DB の実物は、Docker の外のサーバーのフォルダに置き、箱の中では /data として見せる。
+      # 中の node（番号 1000）が書けるように、先に作っておく（サーバーでは server/setup.sh が作る）
+      - ${RECORDER_DATA_DIR:-/srv/yajutei/data}:/data
     networks: [back]
     healthcheck:
       test:
@@ -105,6 +109,3 @@ networks:
   # 罠と記録係のあいだ
   back:
     internal: true
-
-volumes:
-  recorder-data: {}

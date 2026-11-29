@@ -38,6 +38,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 記録の DB を置くフォルダ。サーバーでは server/setup.sh が作るのと同じ形にする
+      - run: sudo install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
       - run: docker compose up -d --build --wait --wait-timeout 120
       - run: bash docker/smoke.sh
       - if: always()
