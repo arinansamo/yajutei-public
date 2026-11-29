@@ -1,14 +1,32 @@
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { TRAP_KINDS } from "@yajutei/shared";
-import { Hono } from "hono";
+import { createApp } from "./app.ts";
+import { openStore } from "./store.ts";
 
-const app = new Hono();
-
-app.get("/health", (c) => c.json({ ok: true, traps: TRAP_KINDS }));
+// 既定の置き場所は、起動した場所によらず apps/recorder/data/ にする
+const dbPath =
+  process.env.DB_PATH || fileURLToPath(new URL("../data/attacks.sqlite", import.meta.url));
+const maxBytes = Number(process.env.DB_MAX_BYTES) || undefined;
+const store = openStore(dbPath, maxBytes);
+const app = createApp(store);
 
 // 既定は手元だけで待ち受ける。記録係は世界に開かない
 const hostname = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT) || 3000;
-serve({ fetch: app.fetch, hostname, port }, (info) => {
+const server = serve({ fetch: app.fetch, hostname, port }, (info) => {
   console.log(`記録係が ${info.address}:${info.port} で待ち受けています`);
 });
+
+// 止めるときは、受け付けを閉じてから SQLite のファイルを閉じる。
+// 閉じ終わらないうちにもう一度合図が来たら、待たずに終わる
+let stopping = false;
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    server.close(() => {
+      store.close();
+      process.exit(0);
+    });
+  });
+}

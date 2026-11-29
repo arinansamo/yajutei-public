@@ -166,3 +166,8 @@ vite.config.ts.timestamp-*
 
 # GeoLite2（MaxMind）のデータベース。無料登録で各自が落とすもので、リポジトリには入れない
 *.mmdb
+
+# SQLite が本体の横に作る一時ファイル（ジャーナル・WAL）。攻撃の記録の一部を含む
+*.sqlite-*
+*.sqlite3-*
+*.db-*

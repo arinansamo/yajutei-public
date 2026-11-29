@@ -26,3 +26,6 @@ lerna-debug.log*
 
 # misc
 .DS_Store
+
+# 攻撃の記録をためる場所（SQLite の本体と、その一時ファイル）
+data/

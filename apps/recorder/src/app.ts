@@ -1,0 +1,61 @@
+import { AttackRecordSchema, TRAP_KINDS } from "@yajutei/shared";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import type { Store } from "./store.ts";
+
+/** 記録1件の本文の大きさの上限。記録の項目の上限から見て、十分に余裕がある大きさ。 */
+const MAX_BODY_BYTES = 1024 * 1024;
+
+/**
+ * 記録係の HTTP の口を組み立てる。
+ * @param store 記録をためる口
+ * @returns Hono のアプリ
+ */
+export function createApp(store: Store): Hono {
+  const app = new Hono();
+
+  app.get("/health", (c) => c.json({ ok: true, traps: TRAP_KINDS, records: store.count() }));
+
+  // 罠から記録を受け取る。形の合わないものは 400 で突き返し、ためない
+  app.post(
+    "/records",
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json({ ok: false, issues: [{ path: "", message: "本文が大きすぎます" }] }, 413),
+    }),
+    async (c) => {
+      // JSON 以外は断る。ブラウザからの事前確認なしの書き込みを、ここで止める
+      if (!c.req.header("content-type")?.startsWith("application/json")) {
+        return c.json(
+          { ok: false, issues: [{ path: "", message: "application/json で送ってください" }] },
+          415,
+        );
+      }
+      const body = await c.req.json().catch(() => undefined);
+      const parsed = AttackRecordSchema.safeParse(body);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        }));
+        return c.json({ ok: false, issues }, 400);
+      }
+      try {
+        store.insert(parsed.data);
+      } catch (error) {
+        // ファイルの大きさの上限に達したときは、記録係を落とさずに「いっぱい」と返す
+        if (error instanceof Error && /SQLITE_FULL|database or disk is full/.test(error.message)) {
+          return c.json(
+            { ok: false, issues: [{ path: "", message: "記録の置き場所がいっぱいです" }] },
+            507,
+          );
+        }
+        throw error;
+      }
+      return c.json({ ok: true }, 201);
+    },
+  );
+
+  return app;
+}
