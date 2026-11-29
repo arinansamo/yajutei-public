@@ -80,3 +80,31 @@ Archive Storage のものは、そのままでは落とせない。先に戻す�
 
 1. Oracle のコンソールのバケット `yajutei-backup` で、`archive/` の下の読みたいものを選び、Restore を押す
 2. 戻ったら落として `zstd -d` で開く。ふつうの SQLite のファイルなので、そのまま読める（`attacks` の表は記録係と同じ形）
+
+## 記録の置き場のディスク
+
+記録の DB は、サーバーの起動ディスクではなく、別に付けたディスク（Oracle のブロック・ボリューム）の上に置く。
+サーバーを作り直したり引っ越したりするときも、ディスクごと付け替えられる。
+
+- ディスク: `yajutei-data`（100 GB、性能は Balanced）。Always Free のディスクの枠は、起動ディスクも合わせて 200 GB まで
+- 付け方: Paravirtualized。サーバーの `/etc/fstab` に UUID で書き、`/srv/yajutei/data` に付く
+- 付かなかったとき: Docker を起こさない（`/etc/systemd/system/docker.service.d/yajutei-data.conf` の `RequiresMountsFor`）。付かないまま記録係が動くと、起動ディスクの空のフォルダに新しい DB を作ってしまうため。罠も止まるが、SSH（Tailscale）では入れる
+- DB の上限: deploy.sh の `DB_MAX_BYTES` で 25 GiB（26843545600）にする。毎日のバックアップは「DB の 2 倍 + 1 GiB」の空きが無いと、その日は取らずにやめる。100 GB のディスクで使えるのは ext4 の予約分を除いて約 88 GiB なので、DB が上限いっぱい（25 GiB）まで育っても、空き 63 GiB ≥ 要る分 51 GiB でバックアップが取れる大きさにした。引っ越しは使い具合 5 割で始まるので、ふだんの DB は 12.5 GiB ほどまでになる
+- deploy.sh で `DB_MAX_BYTES` を付け忘れると、既定の 10 GiB に戻る。DB がそれより育っていると、記録係は 9 割を超えたとみなして数えるだけになり、引っ越しも 10 GiB を上限として動く。サーバーでは毎回 `DB_MAX_BYTES=26843545600` を付ける
+- バックアップと引っ越しの作業ファイルも、このディスクの上（`/srv/yajutei/data/.backup-work.*`・`.archive-work.*`）に作る。起動ディスクを埋めないように
+
+### 新しく付けるとき
+
+1. Oracle のコンソールの Storage → Block Volumes で、サーバーと同じ可用性ドメインに作る（性能は Balanced、バックアップの決まりは付けない）
+2. 作ったディスクの Attached Instances から、サーバーに Paravirtualized で付ける
+3. サーバーで、付いた装置名（`lsblk` で、中身の無い 100G のもの）を確かめて流す:
+   ```sh
+   ssh ubuntu@<サーバー> 'sudo bash -s -- /dev/sdb' < server/attach-data-volume.sh
+   ```
+   中身の入った装置なら、何もせずに止まる。流す前にバックアップを取り、今の置き場は `/srv/yajutei/data.before-volume` に残す
+
+### 別のサーバーへ付け替えるとき
+
+1. 今のサーバーで罠を止め（`docker compose stop`）、`/etc/fstab` の行を消してから、コンソールでディスクを外す（Detach）
+2. 新しいサーバー（同じ可用性ドメイン）に付け、`/etc/fstab` に同じ行を書いて `/srv/yajutei/data` に付ける（中身があるので attach-data-volume.sh は使わない）
+3. 動的グループ `yajutei-servers` の OCID を、新しいサーバーのものに書き換える

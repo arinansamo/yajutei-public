@@ -86,8 +86,9 @@ services:
       <<: *build
       target: recorder
     environment:
-      # DB の大きさの上限は 10 GiB（10 × 1024³ バイト）。ディスクが埋まって Ubuntu ごと止まらないように、ディスクより十分小さくする
-      DB_MAX_BYTES: "10737418240"
+      # DB の大きさの上限。既定は 10 GiB（10 × 1024³ バイト）。ディスクが埋まって Ubuntu ごと止まらないように、置き場のディスクより十分小さくする。
+      # サーバーでは、記録の置き場のディスク（server/attach-data-volume.sh）に合わせて deploy.sh で渡す
+      DB_MAX_BYTES: "${DB_MAX_BYTES:-10737418240}"
       # 同じ送り元（IPv6 は /64）の記録を、1 日に中身ごとためる件数。超えた分は件数だけ数える
       PER_SOURCE_DAILY_LIMIT: "10000"
       # すべての送り元を合わせて、1 日（UTC）に中身ごとためる件数。超えた分は件数だけ数える。
@@ -135,7 +136,7 @@ services:
       # 自分たちの試しの分など、「新しい来客」の一覧に出さない送り元（カンマ区切りの IP）
       VIEWER_EXCLUDE_SOURCES: "${VIEWER_EXCLUDE_SOURCES:-}"
       # 満杯メーターの上限。記録係の DB_MAX_BYTES と同じ値にする
-      DB_MAX_BYTES: "10737418240"
+      DB_MAX_BYTES: "${DB_MAX_BYTES:-10737418240}"
     volumes:
       # 記録係と同じ DB を、読み取り専用で借りる。ページが乗っ取られても、来客名簿を書き換えたり消したりできない。
       # SQLite は、WAL の DB の -wal と -shm がすでにあれば、読み取り専用の場所でも読める（記録係が開いているあいだはある）

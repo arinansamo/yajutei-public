@@ -9,6 +9,7 @@
 # - 世界に開くかどうかは、環境変数で決める。既定は手元（127.0.0.1）だけ。サーバーでは:
 #     TRAP_BIND=0.0.0.0 TRAP_PORT=80 VIEWER_BIND=0.0.0.0 \
 #       TARPIT_ALT_BIND=<サーバーの中の住所> TARPIT_ALT_PORT=22 \
+#       DB_MAX_BYTES=<記録の DB の上限（バイト）> \
 #       VIEWER_EXCLUDE_SOURCES=<自分たちの IP をカンマ区切り> \
 #       bash server/deploy.sh ubuntu@<サーバーの Tailscale の住所>
 #   VIEWER_BIND=0.0.0.0 にしても、来客名簿のページには Tailscale からしか届かない（server/setup.sh のファイアウォール）
@@ -33,6 +34,10 @@ VIEWER_PORT="${VIEWER_PORT:-3000}"
 VIEWER_EXCLUDE_SOURCES="${VIEWER_EXCLUDE_SOURCES:-}"
 # 記録の DB を置くサーバーのフォルダ（docker/compose.yaml の既定と同じ）
 RECORDER_DATA_DIR="${RECORDER_DATA_DIR:-/srv/yajutei/data}"
+# 記録の DB の上限（バイト）。既定は compose と同じ 10 GiB。記録の置き場のディスク（server/attach-data-volume.sh）を付けたら、
+# その大きさに合わせて広げる。DB 本体に加え、毎日のバックアップの写しと圧縮したもの、引っ越しの写しが同じディスクに並ぶので、
+# ディスクの 4 分の 1 ほどまでにする（100 GB のディスクなら 25 GiB = 26843545600。毎日のバックアップには「DB の 2 倍 + 1 GiB」の空きが要るため。server/BACKUP.md）
+DB_MAX_BYTES="${DB_MAX_BYTES:-10737418240}"
 # MaxMind の Account ID。渡したときだけ、住所録を取り直す箱を立ち上げる（compose の profile の geoip）
 GEOIPUPDATE_ACCOUNT_ID="${GEOIPUPDATE_ACCOUNT_ID:-}"
 MAXMIND_LICENSE_KEY_FILE="${MAXMIND_LICENSE_KEY_FILE:-/srv/yajutei/secrets/maxmind-license-key}"
@@ -80,7 +85,7 @@ fi
 
 # サーバーのシェルに渡す環境変数。空白や ; などが入っていても、そのままの値として渡るように引用しておく
 COMPOSE_ENV=""
-for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR GEOIPUPDATE_ACCOUNT_ID MAXMIND_LICENSE_KEY_FILE COMPOSE_PROFILES; do
+for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR DB_MAX_BYTES GEOIPUPDATE_ACCOUNT_ID MAXMIND_LICENSE_KEY_FILE COMPOSE_PROFILES; do
   COMPOSE_ENV+="$name=$(printf '%q' "${!name}") "
 done
 

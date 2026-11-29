@@ -11,7 +11,8 @@
 #   3. サーバーで `sudo tailscale up --hostname=<名前>` を打ち、出た URL を開いて自分の Tailscale の網に入れる
 #   4. Tailscale の住所で SSH に入れることを確かめてから、Tailscale の住所でこのスクリプトをもう一度流す。
 #      本物の SSH が Tailscale の住所でだけ待ち受けるようになり、以後は Tailscale の中からだけ入れる
-#   5. server/deploy.sh で罠を立ち上げ（22 番も SSH の時間稼ぎに回す）、Oracle のファイアウォール
+#   5. 記録の置き場のディスクを付けるなら、ここで server/attach-data-volume.sh を流す（server/BACKUP.md）
+#   6. server/deploy.sh で罠を立ち上げ（22 番も SSH の時間稼ぎに回す）、Oracle のファイアウォール
 #      （VCN → Security → Default Security List → Security rules）で 80・22・2222 番を世界に開く
 set -euo pipefail
 
@@ -270,8 +271,8 @@ if [ "$FREE_BYTES" -lt "$NEED_BYTES" ]; then
   echo "ディスクの空きが足りないので、控えを取りません（空き $((FREE_BYTES / 1048576)) MiB、要る分 $((NEED_BYTES / 1048576)) MiB）" >&2
   exit 1
 fi
-# 圧縮したものは、写しと同じディスク（空きを確かめた側）に置く
-WORK="$(mktemp -d /srv/yajutei/.backup-work.XXXXXX)"
+# 圧縮したものは、写しと同じディスク（空きを確かめた側。記録の置き場のディスクがあれば、その上）に置く
+WORK="$(mktemp -d "$DATA_DIR/.backup-work.XXXXXX")"
 trap 'rm -rf "$WORK" "$DATA_DIR/$SNAPSHOT"' EXIT
 docker exec yajutei-recorder-1 node -e '
   const { DatabaseSync } = require("node:sqlite");
@@ -498,7 +499,8 @@ fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 ARCHIVE_FILE=".archive-$STAMP.sqlite"
-WORK="$(mktemp -d /srv/yajutei/.archive-work.XXXXXX)"
+# 圧縮したものは、写しと同じディスク（空きを確かめた側）に置く
+WORK="$(mktemp -d "$DATA_DIR/.archive-work.XXXXXX")"
 trap 'rm -rf "$WORK" "$DATA_DIR/$ARCHIVE_FILE"' EXIT
 EXPORTED="$(run export "$CUTOFF" "/data/$ARCHIVE_FILE")"
 EXPORTED_ROWS="$(field "$EXPORTED" rows)"
