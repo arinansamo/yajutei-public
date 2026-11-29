@@ -10,7 +10,8 @@
     "format": "biome check --write .",
     "labels:backup": "node scripts/labels-backup.ts",
     "labels:apply": "node scripts/labels-apply.ts",
-    "typecheck": "tsc && pnpm -r --if-present typecheck"
+    "typecheck": "tsc && pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
