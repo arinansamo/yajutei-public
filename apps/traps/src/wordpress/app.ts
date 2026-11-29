@@ -146,11 +146,18 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   );
   app.get("/wp-json/wp/v2/users", (c) =>
     c.json([
-      { id: 1, name: "admin", slug: "admin", link: "/author/admin/" },
-      { id: 2, name: "淫夢くん", slug: "inmukun", link: "/author/inmukun/" },
-      { id: 3, name: "MUR", slug: "mur", link: "/author/mur/" },
-      { id: 4, name: "KMR", slug: "kmr", link: "/author/kmr/" },
-      { id: 5, name: "遠野", slug: "tono", link: "/author/tono/" },
+      { id: 1, name: "admin", slug: "admin", description: "", link: "/author/admin/" },
+      {
+        id: 2,
+        name: "田所",
+        slug: "tadokoro",
+        description: "24歳、学生です",
+        link: "/author/tadokoro/",
+      },
+      { id: 3, name: "淫夢くん", slug: "inmukun", description: "", link: "/author/inmukun/" },
+      { id: 4, name: "MUR", slug: "mur", description: "", link: "/author/mur/" },
+      { id: 5, name: "KMR", slug: "kmr", description: "", link: "/author/kmr/" },
+      { id: 6, name: "遠野", slug: "tono", description: "", link: "/author/tono/" },
     ]),
   );
 

@@ -101,6 +101,15 @@ describe("偽 WordPress", () => {
     });
   });
 
+  it("ユーザー一覧に、サイトの主の田所がいる", async () => {
+    const { app } = setup();
+    const users = (await (await app.request("/wp-json/wp/v2/users")).json()) as {
+      name: string;
+      description: string;
+    }[];
+    expect(users.find((user) => user.name === "田所")?.description).toBe("24歳、学生です");
+  });
+
   it("リクエストごとに、記録係が受け付ける形の記録を1件送る", async () => {
     const { app, records } = setup();
     await app.request("/wp-login.php", { headers: { "user-agent": "Mozilla/5.0" } });

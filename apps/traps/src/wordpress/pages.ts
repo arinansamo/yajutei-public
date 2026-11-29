@@ -105,6 +105,7 @@ export function homePage(): string {
 <main id="main">
 <article class="post">
 <h2 class="entry-title"><a href="/?p=1">アイスティーしかなかったけどいいかな？</a></h2>
+<div class="entry-meta"><time class="entry-date published" datetime="2019-08-10T08:10:00+09:00">2019年8月10日</time> 投稿者: 田所</div>
 <div class="entry-content"><p>まずうちさぁ、屋上あんだけど……焼いてかない？</p></div>
 </article>
 </main>
