@@ -1,4 +1,4 @@
-# 罠（traps）と記録係（recorder）と来客名簿のページ（viewer）のイメージを、このファイル 1 つから作る。
+# 罠（traps）と記録係（recorder）と来客名簿のページ（viewer。来客の地球儀も配る）のイメージを、このファイル 1 つから作る。
 # compose.yaml の target で、どれを作るかを選ぶ。リポジトリの直下を渡して作る:
 #   docker build -f docker/Dockerfile --target traps .
 #
@@ -26,6 +26,22 @@ COPY packages/shared/src packages/shared/src
 COPY apps/traps/src apps/traps/src
 COPY apps/recorder/src apps/recorder/src
 COPY apps/viewer/src apps/viewer/src
+
+# ---- 来客の地球儀（apps/dashboard）を組み立てる ----
+# 組み立てに要る道具（Vite・Svelte）は、来客の地球儀のぶんだけ入れる。組み立てたもの（dist）だけを来客名簿のページの箱へ写すので、
+# 道具は本番の箱には入らない。サーバーはメモリが 1 GB の小さな機械なので、組み立てに使うメモリに上限を付ける
+FROM ${NODE_IMAGE} AS dashboard
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/traps/package.json apps/traps/
+COPY apps/recorder/package.json apps/recorder/
+COPY apps/viewer/package.json apps/viewer/
+COPY apps/dashboard/package.json apps/dashboard/
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')" \
+  && pnpm install --frozen-lockfile --ignore-scripts --filter "@yajutei/dashboard..."
+COPY apps/dashboard apps/dashboard
+RUN NODE_OPTIONS=--max-old-space-size=512 pnpm --filter @yajutei/dashboard build
 
 # ---- 罠・記録係・来客名簿のページに共通の土台 ----
 # ファイルは root のもののまま置き、動かすのは一般ユーザーの node にする（動いている途中で書き換えられないように）
@@ -59,6 +75,8 @@ USER node
 # ---- 来客名簿のページ ----
 FROM runtime AS viewer
 COPY --from=build /app/apps/viewer apps/viewer
+# 来客の地球儀の組み立て済みのファイル。来客名簿のページが /globe/ の下で配る（apps/viewer/src/index.ts の DASHBOARD_DIR の既定）
+COPY --from=dashboard /app/apps/dashboard/dist apps/dashboard/dist
 WORKDIR /app/apps/viewer
 ENV PORT=3000 DB_PATH=/data/attacks.sqlite
 EXPOSE 3000

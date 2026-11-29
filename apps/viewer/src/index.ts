@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { DEFAULT_DB_MAX_BYTES, parseExcludeSources } from "@yajutei/shared";
 import { createViewerApp } from "./app.ts";
@@ -11,6 +12,10 @@ const dbPath = process.env.DB_PATH || "/data/attacks.sqlite";
 const excludeSources = parseExcludeSources(process.env.VIEWER_EXCLUDE_SOURCES);
 // 記録係に決めた DB の大きさの上限（バイト）。満杯メーターの分母にする。記録係と同じく、既定は 1 GiB
 const maxBytes = Number(process.env.DB_MAX_BYTES) || DEFAULT_DB_MAX_BYTES;
+// 来客の地球儀の組み立て済みのファイル（apps/dashboard を vite build した dist）。
+// 既定は、起動した場所によらず apps/dashboard/dist にする。無ければ、来客の地球儀のページは 404 になる（読むだけの口は動く）
+const dashboardDir =
+  process.env.DASHBOARD_DIR || fileURLToPath(new URL("../../dashboard/dist", import.meta.url));
 
 // 記録係が書いている最中の WAL の DB を、読むだけの口で開く。
 // 記録係がまだ動いておらずファイルが無いうちは開かず、ページには「まだ来客なし」と出す。来たら次に開く
@@ -27,6 +32,7 @@ function openDb(): DatabaseSync | null {
 const app = createViewerApp({
   openDb,
   excludeSources,
+  dashboardDir,
   // DB のファイルがまだ無ければ測らない
   usage: () => {
     const opened = openDb();

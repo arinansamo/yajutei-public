@@ -166,6 +166,31 @@ if grep -q '記録の置き場' <<<"$page" && grep -q ' / 10 GiB</span>' <<<"$pa
 else
   fail "来客名簿のページに、満杯メーターが出ない"
 fi
+# 9. 来客の地球儀: 来客名簿の箱が、組み立て済みのページと、読むだけの口と、LIVE の口（SSE）を配る
+globe_headers=$(curl -s -m 10 -D - -o /tmp/globe.html "$VIEWER/globe/")
+script_path=$(grep -o '/globe/assets/[^"]*\.js' /tmp/globe.html | head -n 1)
+if grep -q '<div id="app">' /tmp/globe.html && [ -n "$script_path" ] &&
+  grep -qi "^content-security-policy:.*script-src 'self'" <<<"$globe_headers" &&
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "$VIEWER$script_path")" = 200 ]; then
+  pass "来客の地球儀のページと、組み立て済みのスクリプトが届く"
+else
+  fail "来客の地球儀のページか、組み立て済みのスクリプトが届かない"
+fi
+summary=$(curl -s -m 10 "$VIEWER/globe/api/summary")
+last_source=$(query "select source_ip from attacks order by id desc limit 1" | grep -o '"source_ip":"[^"]*"' | cut -d '"' -f 4)
+if grep -q '"stats"' <<<"$summary" && grep -q '"recent"' <<<"$summary" &&
+  [ -n "$last_source" ] && ! grep -qF "\"$last_source\"" <<<"$summary"; then
+  pass "来客の地球儀の初めに読む口が、送り元を伏せて中身を返す"
+else
+  fail "来客の地球儀の初めに読む口が、中身を返さないか、送り元を伏せていない"
+fi
+# LIVE の口は、つないだらすぐ基本の数字を送る。curl は 5 秒で切る（切ると 28 で終わるので、終わり方は見ない）
+events=$(curl -s -N -m 5 "$VIEWER/globe/api/events" || true)
+if grep -q '^event: stats' <<<"$events"; then
+  pass "来客の地球儀の LIVE の口が、SSE で出来事を送る"
+else
+  fail "来客の地球儀の LIVE の口が、出来事を送らない"
+fi
 cannot_reach viewer "http://1.1.1.1/"
 # 記録係は、ためた記録を消さない集計表にも足している（ここまでの記録は、どれも除ける送り元ではない）
 rows=$(query "select (select coalesce(sum(count), 0) from rollup_hours) = (select coalesce(sum(repeat_count), 0) from attacks) as same")
