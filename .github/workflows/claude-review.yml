@@ -32,7 +32,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-          persist-credentials: false
+          # Action は checkout が残した資格情報でブランチを取りに行くので、persist-credentials は既定のままにする。
+          # Claude が使える道具は下の --allowedTools で絞ってあり、この資格情報で push はできない
       - if: env.HAS_TOKEN == 'true'
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
         with:
