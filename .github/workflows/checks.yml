@@ -3,6 +3,8 @@ name: Checks
 # push の前に手元（lefthook の pre-push）で回している検査を、CI でも同じ命令で回す。
 # 手元の検査は --no-verify で飛ばせるうえ、1台の機械でしか確かめていない。
 # 増減させるときは lefthook.yml の pre-push とそろえる。
+# テストだけは、手元の pnpm test と同じテストを、カバレッジを測りながら回す（pnpm test:coverage）。
+# カバレッジが vitest.coverage.config.ts の下限を割ると落ち、ファイルごとの表を実行のまとめ（Summary）に出す。
 #
 # main への push でも回す。CI が落ちていてもマージ自体は止まらないので、main が壊れたら気づけるように。
 
@@ -36,4 +38,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm test:coverage
+      # 下限を割って落ちたときも、どこが足りないかが見えるように表を出す
+      - if: always() && hashFiles('coverage/coverage.txt') != ''
+        run: |
+          {
+            echo "## テストのカバレッジ"
+            echo '```'
+            cat coverage/coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
