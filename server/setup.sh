@@ -77,18 +77,25 @@ usermod -aG docker ubuntu
 install -d -m 755 /srv/yajutei
 install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
 
-# ---- 入口（edge）の外向きを、ホストのファイアウォールで閉じる ----
+# ---- 入口（edge）と来客名簿のページ（viewer）の通信を、ホストのファイアウォールで絞る ----
 # docker/compose.yaml の internet ネットワーク（ホスト側の差し口 yajutei-inet）から外へ向かう
 # 新しい通信を落とす。世界から edge へ来た通信への返事は「新しい通信」ではないので通る。
 # 罠が乗っ取られて edge から外を叩こうとしても、ここで止まる。
+# 来客名簿のページ（差し口 yajutei-admin）も同じく外へは出さず、Tailscale（tailscale0）から来た通信だけを通す。
 # Docker が自分で作る規則の前に入る DOCKER-USER の鎖に足し、起動のたびに Docker のあとで入れ直す
 cat > /usr/local/sbin/yajutei-egress-firewall <<'SH'
 #!/bin/sh
-# yajutei の入口（edge）のコンテナから外へ向かう新しい通信を落とす（server/setup.sh が置いたもの）
+# yajutei のコンテナの通信を、ホストのファイアウォールで絞る（server/setup.sh が置いたもの）
+#   - 入口（edge、差し口 yajutei-inet）と来客名簿のページ（viewer、差し口 yajutei-admin）から外へ向かう、新しい通信を落とす
+#   - 来客名簿のページへは、Tailscale（tailscale0）から来た新しい通信だけを通す
 set -eu
 iptables -N DOCKER-USER 2>/dev/null || true
-iptables -C DOCKER-USER -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
-  iptables -I DOCKER-USER -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP
+add() {
+  iptables -C DOCKER-USER "$@" 2>/dev/null || iptables -I DOCKER-USER "$@"
+}
+add -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP
+add -i yajutei-admin ! -o yajutei-admin -m conntrack --ctstate NEW -j DROP
+add -o yajutei-admin ! -i tailscale0 -m conntrack --ctstate NEW -j DROP
 SH
 chmod 755 /usr/local/sbin/yajutei-egress-firewall
 cat > /etc/systemd/system/yajutei-egress-firewall.service <<'UNIT'

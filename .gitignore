@@ -171,3 +171,6 @@ vite.config.ts.timestamp-*
 *.sqlite-*
 *.sqlite3-*
 *.db-*
+
+# Claude Code が、同時に作業させるために一時的に作る作業場（git の worktree）
+.claude/worktrees/

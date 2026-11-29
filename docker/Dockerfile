@@ -1,5 +1,5 @@
-# 罠（traps）と記録係（recorder）のイメージを、このファイル 1 つから作る。
-# compose.yaml の target で、どちらを作るかを選ぶ。リポジトリの直下を渡して作る:
+# 罠（traps）と記録係（recorder）と来客名簿のページ（viewer）のイメージを、このファイル 1 つから作る。
+# compose.yaml の target で、どれを作るかを選ぶ。リポジトリの直下を渡して作る:
 #   docker build -f docker/Dockerfile --target traps .
 #
 # TypeScript はビルドしない。Node が型を取り除いて src/index.ts をそのまま動かす。
@@ -15,17 +15,19 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/traps/package.json apps/traps/
 COPY apps/recorder/package.json apps/recorder/
+COPY apps/viewer/package.json apps/viewer/
 COPY apps/dashboard/package.json apps/dashboard/
 # pnpm は package.json の packageManager に書いた版を入れる（版を書く場所を 1 つにする）。
-# 本番で要る依存だけを、罠と記録係のぶんだけ入れる。入れるときのスクリプトは、どれも要らないので走らせない
+# 本番で要る依存だけを、罠・記録係・来客名簿のページのぶんだけ入れる。入れるときのスクリプトは、どれも要らないので走らせない
 RUN npm install --global "$(node -p 'require("./package.json").packageManager')" \
   && pnpm install --frozen-lockfile --prod --ignore-scripts \
-    --filter "@yajutei/traps..." --filter "@yajutei/recorder..."
+    --filter "@yajutei/traps..." --filter "@yajutei/recorder..." --filter "@yajutei/viewer..."
 COPY packages/shared/src packages/shared/src
 COPY apps/traps/src apps/traps/src
 COPY apps/recorder/src apps/recorder/src
+COPY apps/viewer/src apps/viewer/src
 
-# ---- 罠と記録係に共通の土台 ----
+# ---- 罠・記録係・来客名簿のページに共通の土台 ----
 # ファイルは root のもののまま置き、動かすのは一般ユーザーの node にする（動いている途中で書き換えられないように）
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production HOST=0.0.0.0
@@ -39,7 +41,8 @@ FROM runtime AS traps
 COPY --from=build /app/apps/traps apps/traps
 WORKDIR /app/apps/traps
 ENV PORT=8080
-EXPOSE 8080
+# 8080 は偽 WordPress、2222 は SSH の時間稼ぎ
+EXPOSE 8080 2222
 USER node
 
 # ---- 記録係 ----
@@ -49,6 +52,14 @@ FROM runtime AS recorder
 RUN mkdir /data && chown node:node /data
 COPY --from=build /app/apps/recorder apps/recorder
 WORKDIR /app/apps/recorder
+ENV PORT=3000 DB_PATH=/data/attacks.sqlite
+EXPOSE 3000
+USER node
+
+# ---- 来客名簿のページ ----
+FROM runtime AS viewer
+COPY --from=build /app/apps/viewer apps/viewer
+WORKDIR /app/apps/viewer
 ENV PORT=3000 DB_PATH=/data/attacks.sqlite
 EXPOSE 3000
 USER node

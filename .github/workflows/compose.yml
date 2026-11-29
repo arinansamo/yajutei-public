@@ -10,6 +10,7 @@ on:
       - docker/**
       - apps/traps/**
       - apps/recorder/**
+      - apps/viewer/**
       - packages/shared/**
       - package.json
       - pnpm-lock.yaml

@@ -8,8 +8,12 @@
 #
 # つながり方:
 #   世界 ── edge（nginx） ──front── traps ──back── recorder
+#   Tailscale ── viewer（来客名簿のページ） … DB を読むだけ
 #
 # - 世界から届くのは edge だけ。edge は罠にだけ中継し、自分から外へは出ない
+#   （80 番 → 偽 WordPress、2222 番 → SSH の時間稼ぎ）
+# - viewer は世界には開かない。既定は手元だけで待ち受け、サーバーでは Tailscale から来た通信だけを
+#   ホストのファイアウォールで通す（server/setup.sh）。自分から外へは出ない
 # - front と back はどちらも internal（外へ出る道の無いネットワーク）。
 #   罠と記録係は外（インターネット）へ一切出られず、罠が届くのは edge と記録係だけ
 # - 記録係はどのポートも開かない。edge からも届かない（back にいないので）
@@ -39,8 +43,11 @@ services:
     ports:
       # 既定は手元だけで待ち受ける。サーバーで世界に開くときは TRAP_BIND=0.0.0.0 TRAP_PORT=80 を渡す
       - "${TRAP_BIND:-127.0.0.1}:${TRAP_PORT:-8080}:8080"
+      # SSH の時間稼ぎ。nginx の stream が PROXY protocol を付けて罠へ中継する
+      - "${TRAP_BIND:-127.0.0.1}:${TARPIT_PORT:-2222}:2222"
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # http と stream の両方を書くので、設定の本体ごと差し替える
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
     tmpfs: [/tmp]
     networks: [internet, front]
     depends_on:
@@ -54,8 +61,9 @@ services:
       target: traps
     environment:
       RECORDER_URL: http://recorder:3000/records
-      # 攻撃元は edge の付けるヘッダーから読む
+      # 攻撃元は edge の付けるヘッダー（http）と PROXY protocol の 1 行目（時間稼ぎ）から読む
       BEHIND_PROXY: "1"
+      TARPIT_PORT: "2222"
     networks: [front, back]
     depends_on:
       recorder:
@@ -93,6 +101,27 @@ services:
     mem_limit: 256m
     pids_limit: 64
 
+  viewer:
+    <<: *hardened
+    build:
+      <<: *build
+      target: viewer
+    environment:
+      # 自分たちの試しの分など、数えずに除ける送り元（カンマ区切りの IP）
+      VIEWER_EXCLUDE_SOURCES: "${VIEWER_EXCLUDE_SOURCES:-}"
+    volumes:
+      # 記録係と同じ DB を、読み取り専用で借りる。ページが乗っ取られても、来客名簿を書き換えたり消したりできない。
+      # SQLite は、WAL の DB の -wal と -shm がすでにあれば、読み取り専用の場所でも読める（記録係が開いているあいだはある）
+      - ${RECORDER_DATA_DIR:-/srv/yajutei/data}:/data:ro
+    ports:
+      # 既定は手元だけ。サーバーでは VIEWER_BIND=0.0.0.0 にし、Tailscale から来た通信だけを
+      # ホストのファイアウォールで通す（Oracle のファイアウォールでも 3000 番は開けない）
+      - "${VIEWER_BIND:-127.0.0.1}:${VIEWER_PORT:-3000}:3000"
+    networks: [admin]
+    init: true
+    mem_limit: 128m
+    pids_limit: 64
+
 networks:
   # edge が世界から受けるためのネットワーク。
   # 送り元の書き換え（マスカレード）を切って、edge から外へ出る通信は返事が戻らないようにする。
@@ -103,6 +132,12 @@ networks:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
       com.docker.network.bridge.name: yajutei-inet
+  # viewer が Tailscale から受けるためのネットワーク。internet と同じく、外へ出る通信は返事が戻らないようにし、
+  # ホストのファイアウォールで外向きを閉じ、Tailscale 以外から来た通信も落とす（server/setup.sh）
+  admin:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.name: yajutei-admin
   # edge と罠のあいだ
   front:
     internal: true

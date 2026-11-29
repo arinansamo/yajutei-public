@@ -65,7 +65,8 @@ fi
 published=$(docker port "$(docker compose ps -q recorder)")
 if [ -n "$published" ]; then
   fail "記録係のポートがホストに出ている: $published"
-elif curl -s -m 3 -o /dev/null "http://127.0.0.1:3000/health"; then
+# ホストの 3000 番には来客名簿のページがいるので、記録係の health だけが返す traps の項目で見分ける
+elif curl -s -m 3 "http://127.0.0.1:3000/health" | grep -q '"traps"'; then
   fail "ホストから記録係に届いてしまう"
 else
   pass "記録係のポートはホストに出ていない"
@@ -90,5 +91,56 @@ if docker compose exec -T edge wget -q -T 5 -O /dev/null "http://recorder:3000/h
 else
   pass "入口から記録係には届かない"
 fi
+
+# 7. SSH の時間稼ぎ: 名乗り（SSH-）の無い行が届き、切ると ssh-tarpit の記録がたまる
+TARPIT="${TARPIT_PORT:-2222}"
+before=$(query "select count(*) as n from attacks where trap = 'ssh-tarpit'")
+if exec 3<>"/dev/tcp/127.0.0.1/$TARPIT"; then
+  # 行の間隔は既定 10 秒。1 行目が届くまで待つ
+  if IFS= read -r -t 15 line <&3; then
+    if [[ "$line" == SSH-* ]]; then
+      fail "時間稼ぎが SSH の名乗りを返した: $line"
+    else
+      pass "時間稼ぎから、名乗りの無い行が届く"
+    fi
+  else
+    fail "時間稼ぎから 15 秒待っても行が届かない"
+  fi
+  exec 3>&-
+  sleep 2
+  after=$(query "select count(*) as n from attacks where trap = 'ssh-tarpit'")
+  echo "     記録の件数: $before → $after"
+  if [ "$before" != "$after" ]; then
+    pass "切ると、ssh-tarpit の記録がたまる"
+  else
+    fail "切っても、ssh-tarpit の記録がたまらない"
+  fi
+  # PROXY protocol の 1 行目が読めていないと、送り元が入口（edge）の住所になる
+  tarpit_source=$(query "select source_ip from attacks where trap = 'ssh-tarpit' order by id desc limit 1")
+  edge_ips=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q edge)")
+  echo "     時間稼ぎの記録の送り元: $tarpit_source（入口の住所: $edge_ips）"
+  edge_hit=0
+  for ip in $edge_ips; do
+    if grep -q "\"$ip\"" <<<"$tarpit_source"; then edge_hit=1; fi
+  done
+  if [ "$edge_hit" = 1 ]; then
+    fail "時間稼ぎの記録の送り元が、入口（edge）の住所になっている"
+  else
+    pass "時間稼ぎの記録は、入口の住所ではなく本当の送り元で残る"
+  fi
+else
+  fail "時間稼ぎ（$TARPIT 番）につながらない"
+fi
+
+# 8. 来客名簿のページが、手元から開け、外へは出られない
+VIEWER="http://127.0.0.1:${VIEWER_PORT:-3000}"
+page=$(curl -s -m 10 "$VIEWER/")
+# ページは罠の名前を日本語で出す（ssh-tarpit は「SSH の時間稼ぎ」）。DB が読めないと「まだ来客なし」になる
+if grep -q '野獣邸' <<<"$page" && grep -q 'SSH の時間稼ぎ' <<<"$page" && ! grep -q 'まだ来客なし' <<<"$page"; then
+  pass "来客名簿のページが開け、読むだけの DB から記録を出せる"
+else
+  fail "来客名簿のページが開けないか、記録が出ない"
+fi
+cannot_reach viewer "http://1.1.1.1/"
 
 exit "$failed"
