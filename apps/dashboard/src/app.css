@@ -1,10 +1,48 @@
+/* 来客の地球儀の見た目。来客名簿のページと同じく、暗い背景に緑と水色に光る文字。外のフォントや画像は読み込まない */
 :root {
   color-scheme: dark;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  background: #05070a;
-  color: #c9d1d9;
+  --bg: #04070a;
+  --panel: #0a1218;
+  --line: #16323a;
+  --green: #3dffa0;
+  --cyan: #36d6ff;
+  --dim: #6f8f96;
+  --text: #c8f5e0;
+  --red: #ff5c7a;
+  --amber: #ffc857;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+}
+
+* {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  background: var(--bg);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.panel h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--cyan);
+  text-shadow: 0 0 6px rgba(54, 214, 255, 0.5);
+}
+
+.sub {
+  margin: 0;
+  color: var(--dim);
 }

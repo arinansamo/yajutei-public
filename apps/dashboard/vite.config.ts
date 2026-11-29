@@ -13,6 +13,8 @@ export default defineConfig({
     assetsDir: "assets",
     // ソースマップは配らない
     sourcemap: false,
+    // 地球儀（globe.gl と three.js）は 1 つで 2 MB ほど（gzip で 0.6 MB ほど）あり、分けても小さくならないので、知らせの線をその上に置く
+    chunkSizeWarningLimit: 2200,
   },
   server: {
     proxy: {
