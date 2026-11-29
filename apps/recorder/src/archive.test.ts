@@ -73,6 +73,23 @@ describe("古い記録の引っ越し", () => {
     expect(plan.ratio).toBeLessThan(0.5);
   });
 
+  it("今の時間（UTC の 1 時間）に始まった記録は、繰り返しの回数がまだ増えるので引っ越さない", () => {
+    // 記録は 2026-11-01 00:00 から 1 分ずつ 90 件（01:29 まで）
+    const { db } = setup(90);
+    const options = { maxBytes: 1, startRatio: 0.5, targetRatio: 0, walBytes: 0 };
+    // 01 時のうちは、00 時の 60 件までしか引っ越さない
+    const plan = planArchive(db, { ...options, now: new Date("2026-11-01T01:45:00.000Z") });
+    expect(plan).toMatchObject({ action: "archive", rows: 60, cutoffId: 60 });
+    // 00 時のうちは、引っ越せる記録が無い
+    expect(planArchive(db, { ...options, now: new Date("2026-11-01T00:30:00.000Z") }).action).toBe(
+      "none",
+    );
+    // 時間が過ぎれば、全部引っ越せる
+    expect(
+      planArchive(db, { ...options, now: new Date("2026-11-01T02:00:00.000Z") }),
+    ).toMatchObject({ action: "archive", rows: 90 });
+  });
+
   it("記録が 1 件も無ければ、線を超えていても引っ越さない", () => {
     const { db } = setup(0);
     const plan = planArchive(db, { maxBytes: 1, startRatio: 0.5, targetRatio: 0.3, walBytes: 0 });

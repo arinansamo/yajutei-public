@@ -50,9 +50,9 @@ export const DEFAULT_DB_MAX_BYTES = 1024 ** 3;
 
 /**
  * attacks にあとから足した列。前からある DB には無いので、記録係が開くときに足す。
- * 攻撃元の IP から割り出した場所（MaxMind の GeoLite2）。割り出せなかったものは NULL。
  */
 export const ATTACK_ADDED_COLUMNS = [
+  // 攻撃元の IP から割り出した場所（MaxMind の GeoLite2）。割り出せなかったものは NULL
   // 国（ISO 3166-1 の 2 文字。日本なら JP）
   ["country", "TEXT"],
   // 都市の名前（日本語の名前があれば日本語）
@@ -62,7 +62,26 @@ export const ATTACK_ADDED_COLUMNS = [
   // 回線の番号（AS 番号）と持ち主（Google LLC など）
   ["asn", "INTEGER"],
   ["as_org", "TEXT"],
+  // 同じ送り元が、同じ時間（UTC の 1 時間）に、同じ罠へ同じ中身を繰り返したときは、1 行にまとめて回数を数える。
+  // 行の started_at・ended_at・送り元のポート・場所は、最初の 1 回のもの。
+  // まとめる目印（送り元・罠・時間・中身から作る）。まとめられない行（前からある記録や、終わった時間に始まった記録）は NULL
+  ["repeat_key", "TEXT"],
+  // この行にまとめた回数（最初の 1 回を含む）
+  ["repeat_count", "INTEGER NOT NULL DEFAULT 1"],
+  // 2 回目からの分の、捕まえていた長さの合計（ミリ秒）。1 回目の分は ended_at − started_at
+  ["repeat_held_ms", "INTEGER NOT NULL DEFAULT 0"],
+  // 最後の 1 回の、相手が離れた時刻。1 回だけなら NULL
+  ["last_ended_at", "TEXT"],
 ] as const;
+
+/**
+ * attacks のあとから足した列に付ける索引。前からある DB では列を足したあとでないと作れないので、
+ * DB_SCHEMA_SQL とは分け、記録係が列を足したあとに流す。
+ * まとめる目印は、まとめられる行どうしで重ならない（同じ目印の 2 回目からは、前の行に足すため）。
+ */
+export const ATTACK_ADDED_INDEXES_SQL = `
+CREATE UNIQUE INDEX IF NOT EXISTS attacks_repeat_key ON attacks (repeat_key) WHERE repeat_key IS NOT NULL;
+`;
 
 /**
  * daily_totals にあとから足した列。前からある DB には無いので、記録係が開くときに足す（前の日の分は 0）。

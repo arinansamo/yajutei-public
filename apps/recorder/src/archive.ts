@@ -26,6 +26,8 @@ export type PlanOptions = {
   targetRatio: number;
   /** -wal の大きさ（バイト）。無ければ 0 */
   walBytes: number;
+  /** 今の時刻。今の時間（UTC の 1 時間）に始まった記録は引っ越さない。既定は本当の今 */
+  now?: Date;
 };
 
 /**
@@ -41,8 +43,20 @@ export function planArchive(db: DatabaseSync, options: PlanOptions): ArchivePlan
   if (usage.ratio < options.startRatio) return { ...usage, action: "none" };
   const { n: total } = db.prepare("SELECT count(*) AS n FROM attacks").get() as { n: number };
   if (total === 0) return { ...usage, action: "none" };
+  // 記録係は、今の時間に始まった行に、同じ攻撃の繰り返しの回数を足していく（終わった時間の行は二度と書き換えない）。
+  // 写してから消すまでのあいだに回数が増えると、増えた分がアーカイブから抜けるので、今の時間の最初の行より前までにする
+  const hourStart = `${(options.now ?? new Date()).toISOString().slice(0, 13)}:00:00.000Z`;
+  const { first } = db
+    .prepare("SELECT min(id) AS first FROM attacks WHERE started_at >= ?")
+    .get(hourStart) as { first: number | null };
+  const settled =
+    first === null
+      ? total
+      : (db.prepare("SELECT count(*) AS n FROM attacks WHERE id < ?").get(first) as { n: number })
+          .n;
+  if (settled === 0) return { ...usage, action: "none" };
   const bytesToFree = usage.usedBytes - options.targetRatio * options.maxBytes;
-  const rows = Math.min(total, Math.max(1, Math.ceil(bytesToFree / (usage.usedBytes / total))));
+  const rows = Math.min(settled, Math.max(1, Math.ceil(bytesToFree / (usage.usedBytes / total))));
   const { id } = db
     .prepare("SELECT id FROM attacks ORDER BY id LIMIT 1 OFFSET ?")
     .get(rows - 1) as {

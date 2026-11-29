@@ -32,6 +32,18 @@ export type RollupEntry = {
   asOrg: string | null;
   /** 罠ごとの項目（attacks の detail）。ログインの組と叩いたページは、ここから読む */
   detail: Readonly<Record<string, unknown>>;
+  /**
+   * 繰り返しを 1 行にまとめた生の記録から数え直すときの、まとめた回数など。無ければ 1 回だけ。
+   * まとめた行は、同じ送り元・同じ罠・同じ時間・同じ中身なので、どの集計表でも同じ行にまとめて足せる
+   */
+  repeat?: {
+    /** 回数（最初の 1 回を含む） */
+    count: number;
+    /** 2 回目からの分の、捕まえていた長さの合計（ミリ秒） */
+    heldMs: number;
+    /** 最後の 1 回の、相手が離れた時刻 */
+    lastEndedAt: string;
+  };
 };
 
 /** 集計表に足す口。 */
@@ -86,13 +98,13 @@ const ROLLUPS: {
 } = {
   rollup_hours: {
     update: `UPDATE rollup_hours SET
-        count = count + 1,
-        held_ms = held_ms + ${HELD_MS},
+        count = count + :n,
+        held_ms = held_ms + ${HELD_MS} + :extra_held_ms,
         latitude = coalesce(latitude, :latitude),
         longitude = coalesce(longitude, :longitude)
       WHERE hour = :hour AND trap = :trap AND country = :country AND city = :city`,
     insert: `INSERT INTO rollup_hours (hour, trap, country, city, latitude, longitude, count, held_ms)
-      VALUES (:hour, :trap, :country, :city, :latitude, :longitude, 1, ${HELD_MS})`,
+      VALUES (:hour, :trap, :country, :city, :latitude, :longitude, :n, ${HELD_MS} + :extra_held_ms)`,
     params: (entry) => ({
       // 時刻の先頭 13 文字（'YYYY-MM-DDTHH'）が、UTC の 1 時間の束になる
       hour: entry.startedAt.slice(0, 13),
@@ -103,44 +115,50 @@ const ROLLUPS: {
       longitude: entry.longitude,
       started_at: entry.startedAt,
       ended_at: entry.endedAt,
+      n: timesOf(entry),
+      extra_held_ms: entry.repeat?.heldMs ?? 0,
     }),
   },
   rollup_sources: {
     update: `UPDATE rollup_sources SET
         first_at = min(first_at, :started_at),
-        last_at = max(last_at, :ended_at),
-        count = count + 1,
+        last_at = max(last_at, :last_at),
+        count = count + :n,
         country = coalesce(country, :country),
         as_org = coalesce(as_org, :as_org)
       WHERE source_key = :source_key`,
     insert: `INSERT INTO rollup_sources (source_key, first_at, last_at, count, country, as_org)
-      VALUES (:source_key, :started_at, :ended_at, 1, :country, :as_org)`,
+      VALUES (:source_key, :started_at, :last_at, :n, :country, :as_org)`,
     params: (entry) => ({
       source_key: sourceKey(entry.sourceIp),
       started_at: entry.startedAt,
-      ended_at: entry.endedAt,
+      last_at: entry.repeat?.lastEndedAt ?? entry.endedAt,
+      n: timesOf(entry),
       country: entry.country,
       as_org: entry.asOrg,
     }),
   },
   rollup_logins: {
     update:
-      "UPDATE rollup_logins SET count = count + 1 WHERE username = :username AND password = :password",
+      "UPDATE rollup_logins SET count = count + :n WHERE username = :username AND password = :password",
     insert:
-      "INSERT INTO rollup_logins (username, password, count) VALUES (:username, :password, 1)",
-    params: ({ detail: { login } }) => {
+      "INSERT INTO rollup_logins (username, password, count) VALUES (:username, :password, :n)",
+    params: (entry) => {
+      const { login } = entry.detail;
       // ログインの組（{ username, password }）のある記録だけ数える
       if (typeof login !== "object" || login === null || Array.isArray(login)) return null;
       const { username, password } = login as Record<string, unknown>;
-      return { username: textOf(username), password: textOf(password) };
+      return { username: textOf(username), password: textOf(password), n: timesOf(entry) };
     },
   },
   rollup_paths: {
-    update: "UPDATE rollup_paths SET count = count + 1 WHERE method = :method AND path = :path",
-    insert: "INSERT INTO rollup_paths (method, path, count) VALUES (:method, :path, 1)",
-    params: ({ detail: { method, path } }) =>
+    update: "UPDATE rollup_paths SET count = count + :n WHERE method = :method AND path = :path",
+    insert: "INSERT INTO rollup_paths (method, path, count) VALUES (:method, :path, :n)",
+    params: (entry) => {
+      const { method, path } = entry.detail;
       // 叩いたページのある記録（HTTP の罠）だけ数える
-      typeof path === "string" ? { method: textOf(method), path } : null,
+      return typeof path === "string" ? { method: textOf(method), path, n: timesOf(entry) } : null;
+    },
   },
 };
 
@@ -174,8 +192,8 @@ export function createRollupWriter(
   }: RollupOptions = {},
 ): RollupWriter {
   const excluded = new Set(excludeSources);
-  const spill = db.prepare(`INSERT INTO rollup_spill (name, count) VALUES (?, 1)
-    ON CONFLICT (name) DO UPDATE SET count = count + 1`);
+  const spill = db.prepare(`INSERT INTO rollup_spill (name, count) VALUES (?, ?)
+    ON CONFLICT (name) DO UPDATE SET count = count + excluded.count`);
   const prepared = tables.map((table): [RollupTable, Prepared] => {
     const limit = table in rowLimits ? rowLimits[table as LimitedRollupTable] : null;
     const rows =
@@ -202,7 +220,7 @@ export function createRollupWriter(
       if (rollup.update.run(params).changes > 0) continue;
       if (rollup.limit !== null && rollup.rows >= rollup.limit) {
         // 上限に達していたら新しい行は作らず、入れられなかった件数だけ数える
-        spill.run(table);
+        spill.run(table, timesOf(entry));
         continue;
       }
       rollup.insert.run(params);
@@ -218,7 +236,7 @@ export function createRollupWriter(
 
 /** backfillRollups の結果。 */
 export type BackfillResult = {
-  /** 集計表に足した記録の件数（除ける送り元の分は数えない） */
+  /** 集計表に足した記録の件数（まとめた行は回数ぶん。除ける送り元の分は数えない） */
   added: number;
   /** detail が JSON のオブジェクトとして読めず、飛ばした記録の件数 */
   skipped: number;
@@ -243,7 +261,8 @@ export function backfillRollups(db: DatabaseSync, options: RollupOptions = {}): 
   const writer = createRollupWriter(db, options);
   const rows = db
     .prepare(
-      `SELECT id, trap, started_at, ended_at, source_ip, detail, country, city, latitude, longitude, as_org
+      `SELECT id, trap, started_at, ended_at, source_ip, detail, country, city, latitude, longitude, as_org,
+        repeat_count, repeat_held_ms, last_ended_at
       FROM attacks ORDER BY id`,
     )
     .iterate() as Iterable<{
@@ -258,6 +277,9 @@ export function backfillRollups(db: DatabaseSync, options: RollupOptions = {}): 
     latitude: number | null;
     longitude: number | null;
     as_org: string | null;
+    repeat_count: number;
+    repeat_held_ms: number;
+    last_ended_at: string | null;
   }>;
   const result: BackfillResult = { added: 0, skipped: 0, firstSkippedId: null };
   for (const row of rows) {
@@ -278,8 +300,17 @@ export function backfillRollups(db: DatabaseSync, options: RollupOptions = {}): 
       longitude: row.longitude,
       asOrg: row.as_org,
       detail,
+      // 繰り返しをまとめた行は、まとめた回数ぶん数える
+      repeat:
+        row.repeat_count > 1
+          ? {
+              count: row.repeat_count,
+              heldMs: row.repeat_held_ms,
+              lastEndedAt: row.last_ended_at ?? row.ended_at,
+            }
+          : undefined,
     };
-    if (writer.add(entry)) result.added++;
+    if (writer.add(entry)) result.added += row.repeat_count;
   }
   return result;
 }
@@ -298,6 +329,15 @@ function parseDetail(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * 記録を何回ぶんとして数えるか。
+ * @param entry 記録
+ * @returns 繰り返しをまとめた行なら、まとめた回数。ふつうは 1
+ */
+function timesOf(entry: RollupEntry): number {
+  return entry.repeat?.count ?? 1;
 }
 
 /**

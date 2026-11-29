@@ -94,7 +94,7 @@ fi
 
 # 7. SSH の時間稼ぎ: 名乗り（SSH-）の無い行が届き、切ると ssh-tarpit の記録がたまる
 TARPIT="${TARPIT_PORT:-2222}"
-before=$(query "select count(*) as n from attacks where trap = 'ssh-tarpit'")
+before=$(query "select coalesce(sum(repeat_count), 0) as n from attacks where trap = 'ssh-tarpit'")
 if exec 3<>"/dev/tcp/127.0.0.1/$TARPIT"; then
   # 行の間隔は既定 10 秒。1 行目が届くまで待つ
   if IFS= read -r -t 15 line <&3; then
@@ -108,7 +108,7 @@ if exec 3<>"/dev/tcp/127.0.0.1/$TARPIT"; then
   fi
   exec 3>&-
   sleep 2
-  after=$(query "select count(*) as n from attacks where trap = 'ssh-tarpit'")
+  after=$(query "select coalesce(sum(repeat_count), 0) as n from attacks where trap = 'ssh-tarpit'")
   echo "     記録の件数: $before → $after"
   if [ "$before" != "$after" ]; then
     pass "切ると、ssh-tarpit の記録がたまる"
@@ -168,14 +168,14 @@ else
 fi
 cannot_reach viewer "http://1.1.1.1/"
 # 記録係は、ためた記録を消さない集計表にも足している（ここまでの記録は、どれも除ける送り元ではない）
-rows=$(query "select (select coalesce(sum(count), 0) from rollup_hours) = (select count(*) from attacks) as same")
+rows=$(query "select (select coalesce(sum(count), 0) from rollup_hours) = (select coalesce(sum(repeat_count), 0) from attacks) as same")
 if [ "$rows" = '[{"same":1}]' ]; then
   pass "集計表の件数が、ためた記録の件数と一致する"
 else
   fail "集計表の件数が、ためた記録の件数と食い違う: $rows"
 fi
 # 記録係は、1 日にためる総数の上限を確かめるため、日ごとの総数も数えている
-rows=$(query "select (select coalesce(sum(stored), 0) from daily_totals) = (select count(*) from attacks) as same")
+rows=$(query "select (select coalesce(sum(stored), 0) from daily_totals) = (select coalesce(sum(repeat_count), 0) from attacks) as same")
 if [ "$rows" = '[{"same":1}]' ]; then
   pass "日ごとの総数が、ためた記録の件数と一致する"
 else

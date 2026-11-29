@@ -81,6 +81,7 @@ td.mono{color:var(--cyan);word-break:break-all}
 .tag-attack{color:var(--red);text-shadow:0 0 6px rgba(255,92,122,.6)}
 .tag-scout{color:var(--amber)}
 .tag-other{color:var(--dim)}
+.repeat{color:var(--cyan);white-space:nowrap}
 .empty{margin-top:32px;padding:24px;text-align:center;color:var(--dim);border:1px dashed var(--line);border-radius:6px}
 footer{margin-top:32px;color:var(--dim);font-size:12px}
 @media (max-width:480px){.cols{grid-template-columns:1fr}.card .num{font-size:24px}}
@@ -273,10 +274,16 @@ ${spillNote(summary.spilled.paths, "ページの表", "番付")}
 
 /**
  * 新しい来客の一覧の 1 行。切った文字の全体は、title に入れてマウスを乗せると見えるようにする。
+ * 同じ攻撃の繰り返しを 1 行にまとめた行は、札の横に「×回数」を出し、最後の回の時刻を title に入れる。
+ * 時刻は最初の回のもの、捕まえていた長さは全部の回の合計。
  * @param visit 来客 1 件
  */
 function visitRow(visit: Visit): Html {
   const page = visit.path === null ? null : `${visit.method ?? ""} ${visit.path}`.trim();
+  const repeat =
+    visit.repeatCount > 1
+      ? html` <span class="repeat mono" title="最後は ${formatJst(visit.lastEndedAt ?? visit.startedAt)}（日本時間）">×${formatCount(visit.repeatCount)}</span>`
+      : "";
   return html`<tr>
 <td class="mono">${formatJst(visit.startedAt)}</td>
 <td>${trapName(visit.trap)}</td>
@@ -286,7 +293,7 @@ function visitRow(visit: Visit): Html {
 <td class="mono" title="${page ?? ""}">${page === null ? "—" : clip(page, PATH_MAX)}</td>
 <td class="mono" title="${visit.userAgent ?? ""}">${visit.userAgent === null ? "—" : clip(visit.userAgent, USER_AGENT_MAX)}</td>
 <td class="n">${formatHeld(visit.heldMs)}</td>
-<td><span class="tag ${LABEL_CLASSES[visit.label]}">${visit.label}</span></td>
+<td><span class="tag ${LABEL_CLASSES[visit.label]}">${visit.label}</span>${repeat}</td>
 </tr>`;
 }
 

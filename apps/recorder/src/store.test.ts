@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { AttackRecordSchema, sourceKey } from "@yajutei/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Geo, NO_GEO } from "./geo.ts";
-import { openStore, type Store, type StoreOptions } from "./store.ts";
+import { openStore, repeatKeyOf, type Store, type StoreOptions } from "./store.ts";
 
 const stores: Store[] = [];
 const dirs: string[] = [];
@@ -647,5 +647,213 @@ describe("DB の使い具合が線を超えたら、生の記録をためずに�
     expect(query(file, "SELECT * FROM daily_totals")).toEqual([
       { day: "2026-11-28", stored: 5, over_source: 1, over_total: 0, over_usage: 0 },
     ]);
+  });
+});
+
+describe("同じ攻撃の繰り返しを、生の記録 1 行と回数にまとめる", () => {
+  /** 今の時刻。UTC で 2026-11-29 01:30（記録は 01 時台に来る）。 */
+  const NOW = new Date("2026-11-29T01:30:00.000Z");
+  /** 偽 WordPress の記録。minute は 01 時の何分に来たか、heldMs は捕まえていた長さ。 */
+  function wp(minute: number, heldMs: number, overrides: Record<string, unknown> = {}) {
+    const startedAt = new Date(Date.UTC(2026, 10, 29, 1, minute));
+    return record({
+      trap: "wordpress",
+      startedAt: startedAt.toISOString(),
+      endedAt: new Date(startedAt.getTime() + heldMs).toISOString(),
+      sourceIp: "203.0.113.1",
+      sourcePort: 40000 + minute,
+      method: "POST",
+      path: "/wp-login.php",
+      userAgent: "python-requests/2.32",
+      status: 200,
+      fakeRecords: 0,
+      login: { username: "admin", password: "123456" },
+      ...overrides,
+    });
+  }
+  /** 生の記録の、まとめた回数などの列。 */
+  const RAW =
+    "SELECT source_port, started_at, ended_at, repeat_count, repeat_held_ms, last_ended_at FROM attacks ORDER BY id";
+
+  it("同じ中身の繰り返しは 1 行にまとめ、回数・2 回目からの長さ・最後に離れた時刻を足す。集計表には 1 回ずつ数える", () => {
+    const file = tempDb();
+    const store = open(file, { now: () => NOW });
+    expect([wp(0, 1000), wp(5, 200), wp(10, 30)].map((r) => store.insert(r, TOKYO))).toEqual([
+      "stored",
+      "stored",
+      "stored",
+    ]);
+    // 最初の 1 回の時刻とポートが残る
+    expect(query(file, RAW)).toEqual([
+      {
+        source_port: 40000,
+        started_at: "2026-11-29T01:00:00.000Z",
+        ended_at: "2026-11-29T01:00:01.000Z",
+        repeat_count: 3,
+        repeat_held_ms: 230,
+        last_ended_at: "2026-11-29T01:10:00.030Z",
+      },
+    ]);
+    expect(query(file, ROLLUP.hours)).toMatchObject([{ count: 3, held_ms: 1230 }]);
+    expect(query(file, ROLLUP.sources)).toMatchObject([
+      { first_at: "2026-11-29T01:00:00.000Z", last_at: "2026-11-29T01:10:00.030Z", count: 3 },
+    ]);
+    expect(query(file, ROLLUP.logins)).toEqual([
+      { username: "admin", password: "123456", count: 3 },
+    ]);
+    expect(query(file, ROLLUP.paths)).toEqual([
+      { method: "POST", path: "/wp-login.php", count: 3 },
+    ]);
+    expect(query(file, "SELECT stored FROM daily_totals")).toEqual([{ stored: 3 }]);
+    expect(store.sourceDay("203.0.113.1", "2026-11-29")).toEqual({ stored: 3, counted: 0 });
+  });
+
+  it("中身が 1 か所でも違えば、まとめない", () => {
+    const file = tempDb();
+    const store = open(file, { now: () => NOW });
+    const variants: Record<string, unknown>[] = [
+      { method: "GET" },
+      { path: "/xmlrpc.php" },
+      { userAgent: "curl/8" },
+      { userAgent: null },
+      { status: 403 },
+      { fakeRecords: 3 },
+      { login: { username: "root", password: "123456" } },
+      { login: { username: "admin", password: "admin" } },
+      { login: null },
+      { sourceIp: "203.0.113.2" },
+      { sourceIp: "2001:db8::1" },
+    ];
+    store.insert(wp(0, 10));
+    for (const [i, overrides] of variants.entries()) store.insert(wp(i + 1, 10, overrides));
+    // 同じ中身の繰り返しだけがまとまる
+    store.insert(wp(20, 10));
+    expect(query(file, "SELECT repeat_count FROM attacks ORDER BY id")).toEqual([
+      { repeat_count: 2 },
+      ...variants.map(() => ({ repeat_count: 1 })),
+    ]);
+    // 罠が違っても、まとめない
+    const tarpit = (minute: number) =>
+      record({
+        trap: "ssh-tarpit",
+        startedAt: new Date(Date.UTC(2026, 10, 29, 1, minute)).toISOString(),
+        endedAt: new Date(Date.UTC(2026, 10, 29, 1, minute, 30)).toISOString(),
+        sourceIp: "203.0.113.1",
+      });
+    store.insert(tarpit(21));
+    store.insert(tarpit(22));
+    expect(query(file, "SELECT trap, repeat_count FROM attacks WHERE trap = 'ssh-tarpit'")).toEqual(
+      [{ trap: "ssh-tarpit", repeat_count: 2 }],
+    );
+  });
+
+  it("今の時間より前に始まった記録や、時間が変わったあとの記録は、前の行にまとめない", () => {
+    const file = tempDb();
+    let now = NOW;
+    const store = open(file, { now: () => now });
+    store.insert(wp(0, 10));
+    // 00 時に始まった記録は、01 時の今は 1 行ずつためる
+    const earlier = wp(0, 10, {
+      startedAt: "2026-11-29T00:59:00.000Z",
+      endedAt: "2026-11-29T00:59:01.000Z",
+    });
+    store.insert(earlier);
+    store.insert(earlier);
+    // 02 時になったら、01 時の行には足さない
+    now = new Date("2026-11-29T02:10:00.000Z");
+    store.insert(wp(59, 10));
+    expect(query(file, "SELECT repeat_count FROM attacks ORDER BY id")).toEqual([
+      { repeat_count: 1 },
+      { repeat_count: 1 },
+      { repeat_count: 1 },
+      { repeat_count: 1 },
+    ]);
+  });
+
+  it("上限は回数で数え、上限を超えた回はまとめずに数えるだけにする", () => {
+    const file = tempDb();
+    const store = open(file, { now: () => NOW, perSourceDailyLimit: 2 });
+    expect([wp(0, 10), wp(1, 10), wp(2, 10)].map((r) => store.insert(r))).toEqual([
+      "stored",
+      "stored",
+      "counted",
+    ]);
+    expect(query(file, "SELECT repeat_count FROM attacks")).toEqual([{ repeat_count: 2 }]);
+    expect(store.sourceDay("203.0.113.1", "2026-11-29")).toEqual({ stored: 2, counted: 1 });
+    expect(query(file, "SELECT stored, over_source FROM daily_totals")).toEqual([
+      { stored: 2, over_source: 1 },
+    ]);
+    // 数えるだけにした回も、件数と奪った時間には入る
+    expect(query(file, ROLLUP.hours)).toMatchObject([{ count: 3, held_ms: 30 }]);
+  });
+
+  it("まとめても、集計表は 1 回ずつ 1 行ためたときと同じになり、数え直しても変わらない", () => {
+    /** 同じ記録の並びを、まとめる（今の時間）か、まとめない（別の時間）で入れる。 */
+    const fill = (now: Date) => {
+      const file = tempDb();
+      const store = open(file, { now: () => now });
+      for (let i = 0; i < 30; i++) {
+        const overrides = i % 3 === 0 ? {} : { path: `/page-${i % 4}`, login: null };
+        store.insert(wp(i, 100 + i, overrides), i % 2 === 0 ? TOKYO : NO_GEO);
+      }
+      close(store);
+      return file;
+    };
+    const collapsed = fill(NOW);
+    const separate = fill(new Date("2026-12-01T00:00:00.000Z"));
+    const count = (file: string, sql: string) => Object.values(query(file, sql)[0] ?? {})[0];
+    expect(count(collapsed, "SELECT count(*) FROM attacks")).toBeLessThan(10);
+    expect(count(separate, "SELECT count(*) FROM attacks")).toBe(30);
+    expect(count(collapsed, "SELECT sum(repeat_count) FROM attacks")).toBe(30);
+    const tables = [
+      ...Object.values(ROLLUP),
+      "SELECT * FROM daily_totals",
+      "SELECT * FROM source_days",
+    ];
+    for (const sql of tables) expect(query(collapsed, sql)).toEqual(query(separate, sql));
+
+    // 集計表を作り直しても（まとめた行は回数ぶん数え直す）、同じになる
+    const db = new DatabaseSync(collapsed);
+    db.exec(
+      "DROP TABLE rollup_hours; DROP TABLE rollup_sources; DROP TABLE rollup_logins; DROP TABLE rollup_paths;",
+    );
+    db.close();
+    close(open(collapsed));
+    for (const sql of Object.values(ROLLUP))
+      expect(query(collapsed, sql)).toEqual(query(separate, sql));
+  });
+
+  it("目印は、中身のキーの並びが違っても同じになり、時間が違えば変わる", () => {
+    const a = { method: "GET", path: "/", login: { username: "a", password: "b" } };
+    const b = { login: { password: "b", username: "a" }, path: "/", method: "GET" };
+    expect(repeatKeyOf("192.0.2.1", "wordpress", "2026-11-29T01", a)).toBe(
+      repeatKeyOf("192.0.2.1", "wordpress", "2026-11-29T01", b),
+    );
+    expect(repeatKeyOf("192.0.2.1", "wordpress", "2026-11-29T01", a)).not.toBe(
+      repeatKeyOf("192.0.2.1", "wordpress", "2026-11-29T02", a),
+    );
+    expect(repeatKeyOf("192.0.2.1", "wordpress", "2026-11-29T01", a)).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("前からある DB の記録には、回数 1 として列を足す", () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    db.exec(`
+      CREATE TABLE attacks (
+        id INTEGER PRIMARY KEY, trap TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
+        source_ip TEXT NOT NULL, source_port INTEGER NOT NULL, detail TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail)
+        VALUES ('ssh-tarpit', '2026-11-28T00:00:00.000Z', '2026-11-28T00:00:01.000Z', '192.0.2.9', 1, '{}');
+    `);
+    db.close();
+    close(open(file));
+    expect(
+      query(file, "SELECT repeat_key, repeat_count, repeat_held_ms, last_ended_at FROM attacks"),
+    ).toEqual([{ repeat_key: null, repeat_count: 1, repeat_held_ms: 0, last_ended_at: null }]);
+    expect(query(file, "SELECT name FROM sqlite_schema WHERE name = 'attacks_repeat_key'")).toEqual(
+      [{ name: "attacks_repeat_key" }],
+    );
+    expect(query(file, "SELECT sum(count) AS n FROM rollup_hours")).toEqual([{ n: 1 }]);
   });
 });

@@ -58,9 +58,13 @@ export type Visit = {
   path: string | null;
   /** 道具の名前（User-Agent）。名乗らなかったか、HTTP でない罠なら null */
   userAgent: string | null;
-  /** 捕まえていた長さ（ミリ秒） */
+  /** 捕まえていた長さ（ミリ秒）。繰り返しをまとめた行なら、全部の回の合計 */
   heldMs: number;
   label: Label;
+  /** 同じ攻撃の繰り返しを 1 行にまとめた回数（最初の 1 回を含む）。まとめていなければ 1 */
+  repeatCount: number;
+  /** 繰り返しをまとめた行の、最後の 1 回の相手が離れた時刻（ISO 8601、UTC）。1 回だけなら null */
+  lastEndedAt: string | null;
 };
 
 /** 1 日に中身ごとためる総数の上限に届いた日 1 つ。 */
@@ -223,7 +227,8 @@ export function readSummary(
       .all() as CappedDay[];
     const recent = db
       .prepare(
-        `SELECT started_at, trap, source_ip, country, as_org, ${HELD_MS} AS held_ms,
+        `SELECT started_at, trap, source_ip, country, as_org, ${HELD_MS} + repeat_held_ms AS held_ms,
+          repeat_count, last_ended_at,
           json_extract(detail, '$.method') AS method,
           json_extract(detail, '$.path') AS path,
           json_extract(detail, '$.userAgent') AS user_agent,
@@ -238,6 +243,8 @@ export function readSummary(
       country: string | null;
       as_org: string | null;
       held_ms: number;
+      repeat_count: number;
+      last_ended_at: string | null;
       method: unknown;
       path: unknown;
       user_agent: unknown;
@@ -284,6 +291,8 @@ export function readSummary(
           userAgent: textOf(row.user_agent),
           heldMs: row.held_ms,
           label: labelOf({ method, path, triedLogin: row.tried_login === 1 }),
+          repeatCount: row.repeat_count,
+          lastEndedAt: row.last_ended_at,
         };
       }),
     };

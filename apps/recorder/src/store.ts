@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   ATTACK_ADDED_COLUMNS,
+  ATTACK_ADDED_INDEXES_SQL,
   type AttackRecord,
   backfillRollups,
   createRollupWriter,
@@ -81,6 +83,8 @@ export type StoreOptions = {
   rollupRowLimits?: RollupOptions["rowLimits"];
   /** 気をつけてほしいことを知らせる口。既定は console.warn */
   warn?: (message: string) => void;
+  /** 今の時刻。繰り返しを 1 行にまとめるのは、今の時間（UTC の 1 時間）に始まった記録だけ。テストで差し替える */
+  now?: () => Date;
 };
 
 /** WAL の一時ファイル（-wal）を、チェックポイントのあとに切り詰める大きさ。 */
@@ -99,6 +103,11 @@ const WAL_SIZE_LIMIT = 64 * 1024 * 1024;
  * 押し寄せのときに、画面の件数が欠けないようにするため。
  * DB の使い具合が線（rawStopRatio。既定 9 割）を超えたら、生の記録はためずに数えるだけにする。
  * 残りは集計表に足し続けるために取っておき、DB が上限に届いて画面の数字まで止まるのを防ぐ。
+ *
+ * 同じ送り元が、今の時間（UTC の 1 時間）に、同じ罠へ同じ中身を繰り返したときは、生の記録を 1 行にまとめて回数を数える
+ * （ボットの攻撃は同じことの繰り返しがほとんどなので、1 回ずつ 1 行ためると DB がすぐ太る）。
+ * 集計表には、まとめた分も 1 回ずつ足すので、画面の数字は変わらない。
+ * 上限（送り元ごと・1 日の総数・使い具合の線）は、行の数ではなく回数で数える。上限を超えた回は、まとめずに数えるだけにする。
  * 前からある DB に集計表が無ければ、開くときに作り、今ある記録から一度だけ数え直して入れる。
  * @param file SQLite のファイルの場所。":memory:" ならメモリの上だけに置く
  * @param options 大きさの上限・送り元ごとの 1 日の上限・集計表に入れない送り元など
@@ -115,6 +124,7 @@ export function openStore(
     rawStopRatio = DEFAULT_RAW_STOP_RATIO,
     usageCheckEvery = DEFAULT_USAGE_CHECK_EVERY,
     warn = console.warn,
+    now = () => new Date(),
   }: StoreOptions = {},
 ): Store {
   // 書き間違いで見張りが効かなくなったり、何もためなくなったりしないよう、おかしな値なら開かずに止める
@@ -149,6 +159,7 @@ export function openStore(
     // 前からある DB には、あとから足した列が無いので足す（前の記録の分は、場所は NULL、件数は 0 のまま）
     addMissingColumns(db, "attacks", ATTACK_ADDED_COLUMNS);
     addMissingColumns(db, "daily_totals", DAILY_TOTALS_ADDED_COLUMNS);
+    db.exec(ATTACK_ADDED_INDEXES_SQL);
     // 日ごとの総数の表を今作ったなら、送り元と日ごとの件数を足し合わせて入れる。
     // それまで上限を超えて数えたのは、同じ送り元の上限の分だけだった
     if (!existing.has("daily_totals")) {
@@ -182,8 +193,17 @@ export function openStore(
 
   const insertAttack = db.prepare(`
     INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail,
-      country, city, latitude, longitude, asn, as_org)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      country, city, latitude, longitude, asn, as_org, repeat_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  // 同じ目印の行があれば、回数・2 回目からの捕まえていた長さ・最後に離れた時刻を足す。無ければ何もしない（changes が 0）
+  const addRepeat = db.prepare(`
+    UPDATE attacks SET
+      repeat_count = repeat_count + 1,
+      repeat_held_ms = repeat_held_ms
+        + CAST(round((julianday(:ended_at) - julianday(:started_at)) * 86400000) AS INTEGER),
+      last_ended_at = max(coalesce(last_ended_at, ended_at), :ended_at)
+    WHERE repeat_key = :repeat_key
   `);
   const getDay = db.prepare(
     "SELECT stored, counted FROM source_days WHERE source_key = ? AND day = ?",
@@ -278,20 +298,37 @@ export function openStore(
           detail,
         };
         if (result === "stored") {
-          insertAttack.run(
-            trap,
-            startedAt,
-            endedAt,
-            sourceIp,
-            sourcePort,
-            JSON.stringify(detail),
-            geo.country,
-            geo.city,
-            geo.latitude,
-            geo.longitude,
-            geo.asn,
-            geo.asOrg,
-          );
+          const detailJson = JSON.stringify(detail);
+          // 今の時間に始まった記録だけをまとめる。終わった時間の行は二度と書き換えないので、引っ越しは安心して写して消せる
+          const hour = startedAt.slice(0, 13);
+          const repeatKey =
+            hour === now().toISOString().slice(0, 13)
+              ? repeatKeyOf(sourceIp, trap, hour, detail, geo)
+              : null;
+          const repeated =
+            repeatKey !== null &&
+            Number(
+              addRepeat.run({ repeat_key: repeatKey, started_at: startedAt, ended_at: endedAt })
+                .changes,
+            ) > 0;
+          if (!repeated) {
+            insertAttack.run(
+              trap,
+              startedAt,
+              endedAt,
+              sourceIp,
+              sourcePort,
+              detailJson,
+              geo.country,
+              geo.city,
+              geo.latitude,
+              geo.longitude,
+              geo.asn,
+              geo.asOrg,
+              repeatKey,
+            );
+          }
+          // まとめた分も、1 回ずつ中身ごとためた数に数える（1 日の上限は、行の数ではなく回数で数える）
           addToDay.run(key, day, 1, 0, endedAt);
           rollups.add(entry);
         } else {
@@ -322,6 +359,43 @@ export function openStore(
       db.close();
     },
   };
+}
+
+/**
+ * 繰り返しを 1 行にまとめる目印を作る。送り元・罠・時間（UTC の 1 時間）・中身（detail）が全部同じなら、同じ目印になる。
+ * 偽 WordPress なら、中身はメソッド・ページ・道具の名前・状態コード・持ち帰らせた件数・試した名前と合言葉。
+ * 割り出した場所（住所録の読み直しで変わることがある）も入れて、まとめても何も失わないようにする。
+ * 送り元のポートは、つなぐたびに変わるので入れない（行には最初の 1 回のポートが残る）。
+ * 中身のキーの並びで目印が変わらないよう、並べ直してから SHA-256 にかけ、先頭 32 文字（128 ビット）を使う。
+ * @param sourceIp 送り元の IP アドレス
+ * @param trap 罠
+ * @param hour 時間（'YYYY-MM-DDTHH'）
+ * @param detail 罠ごとの項目
+ * @param geo 割り出した場所
+ */
+export function repeatKeyOf(
+  sourceIp: string,
+  trap: string,
+  hour: string,
+  detail: Readonly<Record<string, unknown>>,
+  geo: Geo = NO_GEO,
+): string {
+  const text = JSON.stringify([sourceIp, trap, hour, sortKeys(detail), sortKeys(geo)]);
+  return createHash("sha256").update(text).digest("hex").slice(0, 32);
+}
+
+/**
+ * オブジェクトのキーを、中まで辞書順に並べ直す（JSON にしたときに、同じ中身が同じ文字になるように）。
+ * @param value 並べ直す値
+ */
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([k, v]) => [k, sortKeys(v)]),
+  );
 }
 
 /**

@@ -299,6 +299,31 @@ describe("来客名簿のページ", () => {
     expect(recent[99]?.startedAt).toBe("2026-11-29T00:00:10.000Z");
   });
 
+  it("繰り返しを 1 行にまとめた来客は「×回数」で出し、長さは全部の回の合計、最後の回の時刻は title に入れる", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    const app = createViewerApp({ openDb: () => reader, now: () => NOW });
+    // まとめていなければ、回数は出さない
+    expect(await page(app)).not.toContain('class="repeat');
+
+    // 日本時間 11/29 10:00 の GET / を、12 回の繰り返しにする（1 回目 200 ミリ秒、2 回目から合わせて 1,800 ミリ秒）
+    writer.exec(`
+      UPDATE attacks SET repeat_count = 12, repeat_held_ms = 1800, last_ended_at = '2026-11-29T01:40:00.000Z'
+      WHERE started_at = '2026-11-29T01:00:00.000Z'
+    `);
+    const visit = readSummary(reader, { now: NOW, excludeSources: [] })?.recent[1];
+    expect(visit).toMatchObject({
+      startedAt: "2026-11-29T01:00:00.000Z",
+      repeatCount: 12,
+      heldMs: 2000,
+      lastEndedAt: "2026-11-29T01:40:00.000Z",
+    });
+    const html = await page(app);
+    expect(html).toContain(
+      '<span class="tag tag-scout">下見</span> <span class="repeat mono" title="最後は 2026-11-29 10:40:00（日本時間）">×12</span>',
+    );
+    expect(html).toContain('<td class="n">2.0秒</td>');
+  });
+
   it("長い道具の名前は切り、全体は title に入れる", async () => {
     const longAgent = `Mozilla/5.0 ${"x".repeat(200)}`;
     const { reader } = setupDb([
