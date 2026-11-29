@@ -1,7 +1,8 @@
 /**
  * 消さない集計表（rollup_ で始まる表。形は db-schema.ts）に、記録を足す。
  *
- * 記録係は、attacks に 1 件ためるたびに、同じまとまりの中でここから足す。
+ * 記録係は、attacks に 1 件ためるたびに、同じまとまりの中でここから足す（add）。
+ * 上限を超えて中身を捨て、件数だけ数えた記録は、rollup_hours にだけ足す（addCountOnly）。
  * 前からある DB に集計表が無いときは、今ある attacks から数え直して入れる（backfillRollups）。
  * どちらも同じ createRollupWriter を通すので、ためるときに足した分と、あとから数え直した分とで数え方が食い違わない。
  */
@@ -40,6 +41,12 @@ export type RollupWriter = {
    * @returns 足したら true、除ける送り元だったので足さなかったら false
    */
   add: (entry: RollupEntry) => boolean;
+  /**
+   * 上限を超えて中身を捨て、件数だけ数えた記録 1 件を、rollup_hours にだけ足す（件数と奪った時間）。
+   * 送り元・ログイン・ページの集計表には足さない。除ける送り元の記録なら何もしない。
+   * @returns 足したら true、除ける送り元だったので足さなかったら false
+   */
+  addCountOnly: (entry: RollupEntry) => boolean;
 };
 
 /** createRollupWriter と backfillRollups の決まり。 */
@@ -178,24 +185,34 @@ export function createRollupWriter(
     const { update, insert, params } = ROLLUPS[table];
     return [table, { update: db.prepare(update), insert: db.prepare(insert), params, limit, rows }];
   });
-  return {
-    add(entry) {
-      if (excluded.has(entry.sourceIp)) return false;
-      for (const [table, rollup] of prepared) {
-        const params = rollup.params(entry);
-        if (params === null) continue;
-        // 前からある行なら足して終わり
-        if (rollup.update.run(params).changes > 0) continue;
-        if (rollup.limit !== null && rollup.rows >= rollup.limit) {
-          // 上限に達していたら新しい行は作らず、入れられなかった件数だけ数える
-          spill.run(table);
-          continue;
-        }
-        rollup.insert.run(params);
-        rollup.rows++;
+  /** 中身を捨てた記録も足す表（件数と奪った時間だけで済み、中身が要らない表）。 */
+  const countOnly = prepared.filter(([table]) => table === "rollup_hours");
+  /**
+   * 記録 1 件を、選んだ集計表に足す。
+   * @param entry 記録
+   * @param targets 足す集計表
+   * @returns 足したら true、除ける送り元だったので足さなかったら false
+   */
+  function addTo(entry: RollupEntry, targets: readonly [RollupTable, Prepared][]): boolean {
+    if (excluded.has(entry.sourceIp)) return false;
+    for (const [table, rollup] of targets) {
+      const params = rollup.params(entry);
+      if (params === null) continue;
+      // 前からある行なら足して終わり
+      if (rollup.update.run(params).changes > 0) continue;
+      if (rollup.limit !== null && rollup.rows >= rollup.limit) {
+        // 上限に達していたら新しい行は作らず、入れられなかった件数だけ数える
+        spill.run(table);
+        continue;
       }
-      return true;
-    },
+      rollup.insert.run(params);
+      rollup.rows++;
+    }
+    return true;
+  }
+  return {
+    add: (entry) => addTo(entry, prepared),
+    addCountOnly: (entry) => addTo(entry, countOnly),
   };
 }
 
@@ -213,6 +230,8 @@ export type BackfillResult = {
  * 今ある attacks の記録を、古い順に全部、集計表に足す。前からある DB に集計表を作ったときに、一度だけ使う。
  * 二度流すと二重に数えるので、集計表を作ったのと同じまとまりの中で呼ぶこと（途中で失敗したら、表ごと無かったことになる）。
  * detail が読めない記録は、飛ばして先へ進む（1 件のために、記録係が開けなくなるのを防ぐ）。
+ * 上限を超えて中身を捨てた記録は attacks に残っていないので、数え直した rollup_hours には入らない
+ * （source_days の件数だけでは時間・罠・場所が分からないので、組み立て直そうとはしない）。
  * @param db 記録係の SQLite（集計表はもう作ってあること）
  * @param options 除ける送り元と、数え直す集計表
  * @returns 足した件数と、飛ばした件数

@@ -14,6 +14,8 @@ import { type Label, labelOf } from "./label.ts";
 export const RANKING_SIZE = 20;
 /** 新しい来客の一覧に載せる数。 */
 export const RECENT_SIZE = 100;
+/** 総数の上限に届いた日を、新しい順にいくつまで出すか。 */
+export const CAPPED_DAYS_SIZE = 10;
 
 /** 罠ごとの内訳。 */
 export type TrapSummary = {
@@ -61,19 +63,35 @@ export type Visit = {
   label: Label;
 };
 
-/** 来客名簿のページに出すもの全部。 */
+/** 1 日に中身ごとためる総数の上限に届いた日 1 つ。 */
+export type CappedDay = {
+  /** 日（UTC の YYYY-MM-DD） */
+  day: string;
+  /**
+   * 総数の上限を超えたので、中身を捨てて数だけ数えた件数。
+   * 総数の上限は DB を守るためのものなので、除ける送り元（自分たちの試し）の分も入る。
+   * そのため、除ける送り元を外した overflowCounted とは合わないことがある
+   */
+  counted: number;
+};
+
+/**
+ * 来客名簿のページに出すもの全部。
+ * 件数と奪った時間（total・today・heldMs・byTrap・countries の件数）は、上限を超えて中身を捨て、
+ * 数だけ数えた記録も含む。送り元の数・番付・新しい来客の一覧は、中身ごとためた記録だけから出す。
+ */
 export type Summary = {
-  /** これまでの件数（中身ごとためた分） */
+  /** これまでの件数（上限を超えて数だけ数えた分も含む） */
   total: number;
-  /** 今日（日本時間）の件数 */
+  /** 今日（日本時間）の件数（上限を超えて数だけ数えた分も含む） */
   today: number;
   /** 来た送り元の数。IPv4 はアドレスごと、IPv6 は /64 ごとに 1 つと数える（記録係の sourceKey） */
   sources: number;
-  /** 奪った時間の合計（ミリ秒） */
+  /** 奪った時間の合計（ミリ秒。上限を超えて数だけ数えた分も含む） */
   heldMs: number;
   /** 罠ごとの内訳（件数の多い順） */
   byTrap: TrapSummary[];
-  /** 同じ送り元の 1 日の上限を超えたので、中身を捨てて数だけ数えた件数 */
+  /** 1 日の上限（同じ送り元の上限か、総数の上限）を超えたので、中身を捨てて数だけ数えた件数 */
   overflowCounted: number;
   /** 試されたログインの番付 */
   logins: LoginRank[];
@@ -86,6 +104,8 @@ export type Summary = {
    * sources は送り元の数に、logins と paths は番付に入っていない分
    */
   spilled: { sources: number; logins: number; paths: number };
+  /** 1 日に中身ごとためる総数の上限に届いた日（新しい順に CAPPED_DAYS_SIZE まで）。届いた日が無ければ空 */
+  cappedDays: CappedDay[];
   /** 新しい来客の一覧（新しい順） */
   recent: Visit[];
 };
@@ -180,6 +200,12 @@ export function readSummary(
         }[]
       ).map((row) => [row.name, row.count]),
     );
+    const cappedDays = db
+      .prepare(
+        `SELECT day, over_total AS counted FROM daily_totals WHERE over_total > 0
+        ORDER BY day DESC LIMIT ${CAPPED_DAYS_SIZE}`,
+      )
+      .all() as CappedDay[];
     const recent = db
       .prepare(
         `SELECT started_at, trap, source_ip, country, as_org, ${HELD_MS} AS held_ms,
@@ -217,6 +243,7 @@ export function readSummary(
         count: row.count,
       })),
       paths: paths.map((row) => ({ method: row.method, path: row.path, count: row.count })),
+      cappedDays: cappedDays.map((row) => ({ day: row.day, counted: row.counted })),
       spilled: {
         sources: spill.get("rollup_sources") ?? 0,
         logins: spill.get("rollup_logins") ?? 0,

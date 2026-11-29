@@ -163,6 +163,24 @@ function spillNote(count: number, table: string, missing: string): Html | string
 }
 
 /**
+ * 上限を超えて数だけ数えた分があるときの断り書き。どの数字にその分が入っているかと、
+ * 1 日の総数の上限に届いた日を出す。数だけ数えた分が無ければ何も出さない。
+ * @param summary DB から読んだ中身
+ */
+function overflowNote(summary: Summary): Html | string {
+  if (summary.overflowCounted === 0 && summary.cappedDays.length === 0) return "";
+  return html`<p class="sub overflow">上限を超えて数だけ数えた分も、これまでの来客・今日の来客・奪った時間・罠ごとの内訳・国ごとの件数には入っています（送り元の数・番付・新しい来客には入っていません）</p>
+${
+  summary.cappedDays.length === 0
+    ? ""
+    : html`<p class="sub capped">1 日にためる記録の総数の上限に届いた日（UTC）: ${summary.cappedDays.map(
+        (row, i) =>
+          html`${i === 0 ? "" : "、"}<span class="mono">${row.day}</span>（数だけ数えた分 ${formatCount(row.counted)} 件）`,
+      )}。総数の上限は DB を守るためのものなので、自分たちの試し（除ける送り元）の分も数えています。このため、上の「上限を超えて数だけ数えた分」（自分たちの試しを除いた数）と合わないことがあります</p>`
+}`;
+}
+
+/**
  * 来客がいるときの中身。大きな数字・罠ごとの内訳・番付・新しい来客の一覧。
  * @param summary DB から読んだ中身
  * @param usage DB の使い具合。測れなければ null
@@ -176,6 +194,7 @@ function filledBody(summary: Summary, usage: DbUsage | null): Html {
 ${overflowCard(summary.overflowCounted)}
 ${usage === null ? "" : usageCard(usage)}
 </div>
+${overflowNote(summary)}
 ${spillNote(summary.spilled.sources, "送り元の表", "送り元の数")}
 
 <h2>罠ごとの内訳</h2>

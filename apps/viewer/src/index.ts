@@ -27,7 +27,11 @@ function openDb(): DatabaseSync | null {
 const app = createViewerApp({
   openDb,
   excludeSources,
-  usage: () => readDbUsage(dbPath, maxBytes),
+  // DB のファイルがまだ無ければ測らない
+  usage: () => {
+    const opened = openDb();
+    return opened === null ? null : readDbUsage(opened, dbPath, maxBytes);
+  },
 });
 
 // 既定は手元だけで待ち受ける。送り元の IP アドレスが並ぶので、名簿は世界に開かない

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -518,6 +518,56 @@ describe("集計表から読む数字", () => {
     expect(html).not.toContain("ページの表が上限");
   });
 
+  it("1 日の総数の上限に届いた日を、新しい順に出す。届いた日が無ければ出さない", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    const app = createViewerApp({ openDb: () => reader, now: () => NOW });
+    const first = await page(app);
+    expect(first).not.toContain("総数の上限に届いた日");
+    expect(first).not.toContain("上限を超えて数だけ数えた分も");
+
+    writer.exec(`
+      INSERT INTO daily_totals (day, stored, over_source, over_total) VALUES
+        ('2026-11-27', 300000, 0, 1234),
+        ('2026-11-28', 120000, 5, 0),
+        ('2026-11-29', 300000, 0, 56);
+      INSERT INTO source_days (source_key, day, stored, counted, last_at) VALUES
+        ('203.0.113.1', '2026-11-29', 2, 1295, '2026-11-29T00:00:00.000Z');
+    `);
+    expect(readSummary(reader, { now: NOW, excludeSources: [] })?.cappedDays).toEqual([
+      { day: "2026-11-29", counted: 56 },
+      { day: "2026-11-27", counted: 1234 },
+    ]);
+    const html = await page(app);
+    expect(html).toContain(
+      '1 日にためる記録の総数の上限に届いた日（UTC）: <span class="mono">2026-11-29</span>（数だけ数えた分 56 件）、<span class="mono">2026-11-27</span>（数だけ数えた分 1,234 件）',
+    );
+    expect(html).toContain("上限を超えて数だけ数えた分も、これまでの来客");
+  });
+
+  it("総数の上限に届いた日の件数は、自分たちの試しの分も含むことを断る", async () => {
+    const excludeSources = ["192.0.2.99"];
+    const { writer, reader } = setupDb(ROWS, [], excludeSources);
+    // 総数の上限を超えた 10 件のうち、3 件は自分たちの試し（除ける送り元）から
+    writer.exec(`
+      INSERT INTO daily_totals (day, stored, over_source, over_total) VALUES ('2026-11-29', 5, 0, 10);
+      INSERT INTO source_days (source_key, day, stored, counted, last_at) VALUES
+        ('203.0.113.1', '2026-11-29', 2, 7, '2026-11-29T00:00:00.000Z'),
+        ('192.0.2.99', '2026-11-29', 0, 3, '2026-11-29T00:00:00.000Z');
+    `);
+    const summary = readSummary(reader, { now: NOW, excludeSources });
+    // 札の数は自分たちの試しを除き、届いた日の数は除かない
+    expect(summary?.overflowCounted).toBe(7);
+    expect(summary?.cappedDays).toEqual([{ day: "2026-11-29", counted: 10 }]);
+    const html = await page(
+      createViewerApp({ openDb: () => reader, now: () => NOW, excludeSources }),
+    );
+    expect(html).toContain('（やりますねぇ）</span><span class="num">7</span>');
+    expect(html).toContain("（数だけ数えた分 10 件）。");
+    expect(html).toContain(
+      "自分たちの試し（除ける送り元）の分も数えています。このため、上の「上限を超えて数だけ数えた分」（自分たちの試しを除いた数）と合わないことがあります",
+    );
+  });
+
   it("集計表をまだ作っていない古い DB では、落ちずに「まだ来客なし」と出す", async () => {
     const { writer, reader } = setupDb(ROWS);
     writer.exec("DROP TABLE rollup_hours");
@@ -529,12 +579,15 @@ describe("集計表から読む数字", () => {
 });
 
 describe("満杯メーター", () => {
-  it("DB の本体と WAL の一時ファイルの大きさを合わせて、上限と並べて出す", async () => {
-    const { file, reader } = setupDb(ROWS);
-    const usage = readDbUsage(file, 10 * 1024 ** 3);
-    expect(usage?.maxBytes).toBe(10 * 1024 ** 3);
+  it("DB の中で使っているページと WAL の一時ファイルの大きさを合わせて、上限と並べて出す", async () => {
+    const { file, writer, reader } = setupDb(ROWS);
+    const usage = readDbUsage(reader, file, 10 * 1024 ** 3);
+    expect(usage.maxBytes).toBe(10 * 1024 ** 3);
+    const get = (sql: string) => Object.values(writer.prepare(sql).get() ?? {})[0] as number;
+    const pages = get("PRAGMA page_count") - get("PRAGMA freelist_count");
     // 書き手が開いたままなので、書いた分は WAL の一時ファイルにもある
-    expect(usage?.usedBytes).toBeGreaterThan(0);
+    expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+    expect(usage.usedBytes).toBe(pages * get("PRAGMA page_size") + statSync(`${file}-wal`).size);
 
     const html = await page(
       createViewerApp({
@@ -549,8 +602,31 @@ describe("満杯メーター", () => {
     expect(html).toContain('<span class="of">32 KiB / 10 GiB</span>');
   });
 
+  it("古い記録を消すと、ファイルは縮まなくても使い具合は下がる", () => {
+    const big: Row[] = Array.from({ length: 2000 }, (_, i) => ({
+      trap: "wordpress",
+      startedAt: new Date(Date.parse("2026-11-01T00:00:00.000Z") + i * 1000).toISOString(),
+      heldMs: 10,
+      sourceIp: "203.0.113.1",
+      // 集計表に入らない道具の名前を長くして、生の記録だけを大きくする
+      detail: wp("GET", "/", null, `${"x".repeat(1000)}/${i}`),
+    }));
+    const { file, writer, reader } = setupDb(big);
+    // WAL の一時ファイルの分を本体に書き戻して空にし、本体の中の使い具合だけを比べる
+    const checkpoint = () => writer.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    checkpoint();
+    const before = readDbUsage(reader, file, 1024 ** 3).usedBytes;
+    const fileBefore = statSync(file).size;
+
+    writer.exec("DELETE FROM attacks");
+    checkpoint();
+    const after = readDbUsage(reader, file, 1024 ** 3).usedBytes;
+    // 消した分のページは空きになるだけで、ファイルの大きさは変わらない
+    expect(statSync(file).size).toBe(fileBefore);
+    expect(after).toBeLessThan(before / 2);
+  });
+
   it("DB のファイルがまだ無ければ測らず、メーターを出さない", async () => {
-    expect(readDbUsage(tempDbPath(), 1024)).toBeNull();
     const html = await page(createViewerApp({ openDb: () => null, now: () => NOW }));
     expect(html).not.toContain("記録の置き場");
   });

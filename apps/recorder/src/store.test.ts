@@ -187,13 +187,29 @@ describe("消さない集計表", () => {
     ]);
   });
 
-  it("1 日の上限を超えて件数だけ数えた記録は、集計表に足さない", () => {
+  it("同じ送り元の上限を超えて件数だけ数えた記録は、rollup_hours には足し、中身の要る集計表には足さない", () => {
     const file = tempDb();
     const store = open(file, { perSourceDailyLimit: 1 });
-    const [first] = RECORDS[3] as [ReturnType<typeof record>, Geo];
-    expect(store.insert(first)).toBe("stored");
-    expect(store.insert(first)).toBe("counted");
-    expect(query(file, "SELECT sum(count) AS n FROM rollup_hours")).toEqual([{ n: 1 }]);
+    const [r, geo] = RECORDS[0] as [ReturnType<typeof record>, Geo];
+    expect(store.insert(r, geo)).toBe("stored");
+    expect(store.insert(r, geo)).toBe("counted");
+    expect(store.count()).toBe(1);
+    expect(query(file, ROLLUP.hours)).toEqual([
+      {
+        hour: "2026-11-28T14",
+        trap: "wordpress",
+        country: "JP",
+        city: "東京",
+        count: 2,
+        held_ms: 2 * 1235,
+      },
+    ]);
+    expect(query(file, ROLLUP.sources)).toMatchObject([{ count: 1 }]);
+    expect(query(file, ROLLUP.logins)).toMatchObject([{ count: 1 }]);
+    expect(query(file, ROLLUP.paths)).toMatchObject([{ count: 1 }]);
+    expect(query(file, "SELECT * FROM daily_totals")).toEqual([
+      { day: "2026-11-28", stored: 1, over_source: 1, over_total: 0 },
+    ]);
   });
 
   it("除ける送り元の記録は、生の記録にはためるが、集計表には入れない", () => {
@@ -397,5 +413,107 @@ describe("集計表の行の数の上限", () => {
       { source_key: "2001:db8:0:1::/64", count: 5 },
     ]);
     expect(query(file, "SELECT * FROM rollup_spill WHERE name = 'rollup_sources'")).toEqual([]);
+  });
+});
+
+describe("1 日に中身ごとためる総数の上限", () => {
+  /** 送り元と日を変えた、SSH の時間稼ぎの記録（3 秒つかまえた）。 */
+  function from(sourceIp: string, day = "2026-11-29") {
+    return record({
+      trap: "ssh-tarpit",
+      startedAt: `${day}T01:00:00.000Z`,
+      endedAt: `${day}T01:00:03.000Z`,
+      sourceIp,
+    });
+  }
+
+  it("総数の上限を超えた記録は中身をためず、rollup_hours には数え、上限に届いた日が分かる", () => {
+    const file = tempDb();
+    const store = open(file, { dailyStoredLimit: 2 });
+    const results = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"].map((ip) =>
+      store.insert(from(ip), { ...NO_GEO, country: "US" }),
+    );
+    expect(results).toEqual(["stored", "stored", "counted", "counted"]);
+    expect(query(file, "SELECT source_ip FROM attacks ORDER BY id")).toEqual([
+      { source_ip: "192.0.2.1" },
+      { source_ip: "192.0.2.2" },
+    ]);
+    // 件数と奪った時間は、中身を捨てた分も含めて数える
+    expect(query(file, ROLLUP.hours)).toEqual([
+      {
+        hour: "2026-11-29T01",
+        trap: "ssh-tarpit",
+        country: "US",
+        city: "",
+        count: 4,
+        held_ms: 12000,
+      },
+    ]);
+    // 送り元の集計表は中身ごとためた分だけ
+    expect(query(file, "SELECT count(*) AS n FROM rollup_sources")).toEqual([{ n: 2 }]);
+    expect(query(file, "SELECT * FROM daily_totals")).toEqual([
+      { day: "2026-11-29", stored: 2, over_source: 0, over_total: 2 },
+    ]);
+    // 送り元と日ごとの件数にも、数だけ数えた分が残る
+    expect(store.sourceDay("192.0.2.3", "2026-11-29")).toEqual({ stored: 0, counted: 1 });
+  });
+
+  it("日（UTC）が変わると、またためる", () => {
+    const file = tempDb();
+    const store = open(file, { dailyStoredLimit: 1 });
+    expect(store.insert(from("192.0.2.1", "2026-11-29"))).toBe("stored");
+    expect(store.insert(from("192.0.2.2", "2026-11-29"))).toBe("counted");
+    expect(store.insert(from("192.0.2.2", "2026-11-30"))).toBe("stored");
+  });
+
+  it("同じ送り元の上限にも届いていたら、送り元の上限で数えたことにする", () => {
+    const file = tempDb();
+    const store = open(file, { dailyStoredLimit: 1, perSourceDailyLimit: 1 });
+    store.insert(from("192.0.2.1"));
+    store.insert(from("192.0.2.1"));
+    store.insert(from("192.0.2.2"));
+    expect(query(file, "SELECT * FROM daily_totals")).toEqual([
+      { day: "2026-11-29", stored: 1, over_source: 1, over_total: 1 },
+    ]);
+  });
+
+  it("除ける送り元の記録は、中身を捨てた分も集計表に入れない", () => {
+    const file = tempDb();
+    const store = open(file, { dailyStoredLimit: 1, excludeSources: ["192.0.2.9"] });
+    expect(store.insert(from("192.0.2.1"))).toBe("stored");
+    expect(store.insert(from("192.0.2.9"))).toBe("counted");
+    expect(query(file, "SELECT sum(count) AS n FROM rollup_hours")).toEqual([{ n: 1 }]);
+    expect(query(file, "SELECT source_key FROM rollup_sources")).toEqual([
+      { source_key: "192.0.2.1" },
+    ]);
+  });
+
+  it("前からある DB には、送り元と日ごとの件数を足し合わせて日ごとの総数を入れ、その日の上限にも使う", () => {
+    const file = tempDb();
+    // 日ごとの総数の表を入れる前の DB
+    const db = new DatabaseSync(file);
+    db.exec(`
+      CREATE TABLE source_days (
+        source_key TEXT NOT NULL, day TEXT NOT NULL, stored INTEGER NOT NULL, counted INTEGER NOT NULL,
+        last_at TEXT NOT NULL, PRIMARY KEY (source_key, day)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO source_days VALUES
+        ('192.0.2.1', '2026-11-29', 2, 5, '2026-11-29T01:00:00.000Z'),
+        ('192.0.2.2', '2026-11-29', 1, 0, '2026-11-29T01:00:00.000Z'),
+        ('192.0.2.2', '2026-11-28', 1, 0, '2026-11-28T01:00:00.000Z');
+    `);
+    db.close();
+    const store = open(file, { dailyStoredLimit: 3 });
+    expect(query(file, "SELECT * FROM daily_totals ORDER BY day")).toEqual([
+      { day: "2026-11-28", stored: 1, over_source: 0, over_total: 0 },
+      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 0 },
+    ]);
+    expect(store.insert(from("192.0.2.3"))).toBe("counted");
+    close(store);
+    // 開き直しても、入れ直さない
+    open(file, { dailyStoredLimit: 3 });
+    expect(query(file, "SELECT * FROM daily_totals WHERE day = '2026-11-29'")).toEqual([
+      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 1 },
+    ]);
   });
 });

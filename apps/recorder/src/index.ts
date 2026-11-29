@@ -12,9 +12,16 @@ const dbPath =
 const maxBytes = Number(process.env.DB_MAX_BYTES) || undefined;
 // 同じ送り元の記録を、1 日に中身ごとためる件数。既定は 10,000 件
 const perSourceDailyLimit = Number(process.env.PER_SOURCE_DAILY_LIMIT) || undefined;
+// すべての送り元を合わせて、1 日に中身ごとためる件数。既定は 300,000 件
+const dailyStoredLimit = Number(process.env.DAILY_STORED_LIMIT) || undefined;
 // 自分たちの試しの分など、集計表に入れない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
 const excludeSources = parseExcludeSources(process.env.EXCLUDE_SOURCES);
-const store = openStore(dbPath, { maxBytes, perSourceDailyLimit, excludeSources });
+const store = openStore(dbPath, {
+  maxBytes,
+  perSourceDailyLimit,
+  dailyStoredLimit,
+  excludeSources,
+});
 
 // 攻撃元の場所を割り出す住所録（GeoLite2）のフォルダ。渡されなければ割り出さない
 const geoDir = process.env.GEOIP_DIR;

@@ -6,7 +6,9 @@
  * 何度流しても同じ表ができる（もうあれば何もしない）。
  * あとから足した列は、前からある DB には ATTACK_ADDED_COLUMNS を見て足す（記録係が開くときに足す）。
  *
- * rollup_ で始まる表は、消さない集計表。記録係が attacks に 1 件ためるたびに、同じまとまりの中で足す（rollup.ts）。
+ * rollup_ で始まる表は、消さない集計表。記録係が記録を 1 件受け取るたびに、同じまとまりの中で足す（rollup.ts）。
+ * 上限を超えて中身を捨て、件数だけ数えた記録も、rollup_hours（時間・罠・国・都市ごとの件数と奪った時間）には足す。
+ * 中身の要る送り元・ログイン・ページの集計表には、中身ごとためた記録だけを足す。
  * 画面に出す数字（これまでの件数・奪った時間・国ごとの件数・番付など）はここから読むので、
  * DB が満杯に近づいて古い生の記録を消しても、数字は減らない。ページを開くたびに生の記録を全部数え直さずにも済む。
  * 主キーに入る文字の列は、分からないときも NULL ではなく '' にする（NULL どうしは同じ束にまとまらないため）。
@@ -83,6 +85,15 @@ CREATE TABLE IF NOT EXISTS source_days (
   counted INTEGER NOT NULL,
   last_at TEXT NOT NULL,
   PRIMARY KEY (source_key, day)
+) STRICT, WITHOUT ROWID;
+-- 日（UTC）ごとの、すべての送り元を合わせた件数。1 日に中身ごとためる総数の上限を確かめるのに使う。
+-- stored は中身ごとためた数、over_source は同じ送り元の 1 日の上限を超えて数だけ数えた数、
+-- over_total は 1 日の総数の上限を超えて数だけ数えた数（これが 1 以上の日は、総数の上限に届いた日）
+CREATE TABLE IF NOT EXISTS daily_totals (
+  day TEXT NOT NULL PRIMARY KEY,
+  stored INTEGER NOT NULL,
+  over_source INTEGER NOT NULL,
+  over_total INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 -- 1 時間（UTC の 'YYYY-MM-DDTHH'）・罠・国・都市ごとの件数と、奪った時間の合計（ミリ秒）。
 -- 1 時間ごとにするのは、日本時間の「今日」（UTC の 15 時から次の 15 時）を 24 個の束から出せるようにするため。

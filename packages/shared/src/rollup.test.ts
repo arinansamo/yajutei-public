@@ -164,6 +164,18 @@ describe("集計表に足す", () => {
     expect(rows(db, "rollup_hours")).toHaveLength(2);
   });
 
+  it("中身を捨てた記録は、rollup_hours にだけ足す。除ける送り元なら足さない", () => {
+    const db = freshDb();
+    const writer = createRollupWriter(db, { excludeSources: ["192.0.2.9"] });
+    const detail = { method: "GET", path: "/", login: { username: "a", password: "b" } };
+    expect(writer.addCountOnly({ ...base, detail })).toBe(true);
+    expect(writer.addCountOnly({ ...base, sourceIp: "192.0.2.9", detail })).toBe(false);
+    expect(rows(db, "rollup_hours")).toMatchObject([{ count: 1, held_ms: 1500 }]);
+    for (const table of ["rollup_sources", "rollup_logins", "rollup_paths"]) {
+      expect(rows(db, table)).toEqual([]);
+    }
+  });
+
   it("足す集計表を選べる", () => {
     const db = freshDb();
     createRollupWriter(db, { tables: ["rollup_paths"] }).add({

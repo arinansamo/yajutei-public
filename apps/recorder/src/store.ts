@@ -14,13 +14,19 @@ import {
 } from "@yajutei/shared";
 import { type Geo, NO_GEO } from "./geo.ts";
 
-/** 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限を超えたので件数だけ数えた。 */
+/**
+ * 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限（同じ送り元の上限か、総数の上限）を
+ * 超えたので件数だけ数えた。
+ */
 export type InsertResult = "stored" | "counted";
+
+/** 1 日（UTC）に中身ごとためる記録の総数の、既定の上限。 */
+export const DEFAULT_DAILY_STORED_LIMIT = 300_000;
 
 /** 記録をためる口。 */
 export type Store = {
   /**
-   * 記録を1件ためる。同じ送り元が 1 日の上限を超えていたら、中身は捨てて件数だけ数える。
+   * 記録を1件ためる。同じ送り元か、すべての送り元を合わせた数が 1 日の上限を超えていたら、中身は捨てて件数だけ数える。
    * geo は攻撃元の IP から割り出した場所。割り出せなかったら省く（すべて NULL でためる）
    */
   insert: (record: AttackRecord, geo?: Geo) => InsertResult;
@@ -43,6 +49,11 @@ export type StoreOptions = {
   /** 同じ送り元の記録を、1 日（UTC）に中身ごとためる件数の上限。超えた分は件数だけ数える */
   perSourceDailyLimit?: number;
   /**
+   * すべての送り元を合わせて、1 日（UTC）に中身ごとためる記録の総数の上限。超えた分は件数だけ数える。
+   * 送り元を大量に変える大群が来ても、DB が数日で上限に届いて、そこから先の記録を取りこぼさないようにする
+   */
+  dailyStoredLimit?: number;
+  /**
    * 集計表（rollup_ で始まる表）に入れない送り元（parseExcludeSources でそろえた IP アドレス）。自分たちの試しの分など。
    * 記録そのものは、ほかの送り元と同じくためる。あとでこの指定を変えても、それまでの集計は変わらない
    */
@@ -62,8 +73,11 @@ const WAL_SIZE_LIMIT = 64 * 1024 * 1024;
  * 1 つの送り元が大量に叩いて DB を埋め、ほかの攻撃が記録に残らなくなるのを防ぐため、
  * 送り元（sourceKey。IPv6 は /64）と日ごとに件数を数え、上限までだけ中身をためる。
  * 件数は source_days の表に残るので、上限を超えた分も「誰が何回来たか」は分かる。
+ * 送り元を大量に変える大群に備えて、すべての送り元を合わせた 1 日の総数にも上限を置く（daily_totals の表で数える）。
  *
  * 中身ごとためた記録は、同じまとまりの中で、消さない集計表にも足す（除ける送り元の分は足さない）。
+ * 上限を超えて件数だけ数えた記録も、時間・罠・場所ごとの件数と奪った時間（rollup_hours）には足す。
+ * 押し寄せのときに、画面の件数が欠けないようにするため。
  * 前からある DB に集計表が無ければ、開くときに作り、今ある記録から一度だけ数え直して入れる。
  * @param file SQLite のファイルの場所。":memory:" ならメモリの上だけに置く
  * @param options 大きさの上限・送り元ごとの 1 日の上限・集計表に入れない送り元など
@@ -74,6 +88,7 @@ export function openStore(
   {
     maxBytes = DEFAULT_DB_MAX_BYTES,
     perSourceDailyLimit = 10_000,
+    dailyStoredLimit = DEFAULT_DAILY_STORED_LIMIT,
     excludeSources = [],
     rollupRowLimits,
     warn = console.warn,
@@ -107,6 +122,14 @@ export function openStore(
     );
     for (const [name, type] of ATTACK_ADDED_COLUMNS) {
       if (!columns.has(name)) db.exec(`ALTER TABLE attacks ADD COLUMN ${name} ${type}`);
+    }
+    // 日ごとの総数の表を今作ったなら、送り元と日ごとの件数を足し合わせて入れる。
+    // それまで上限を超えて数えたのは、同じ送り元の上限の分だけだった
+    if (!existing.has("daily_totals")) {
+      db.exec(`
+        INSERT INTO daily_totals (day, stored, over_source, over_total)
+          SELECT day, sum(stored), sum(counted), 0 FROM source_days GROUP BY day
+      `);
     }
     // 今作った集計表にだけ、今ある記録を数え直して入れる。
     // 前からあった集計表は数え直さない（古い生の記録を消したあとだと、数え直すと数字が減ってしまう）
@@ -146,6 +169,15 @@ export function openStore(
       counted = counted + excluded.counted,
       last_at = max(last_at, excluded.last_at)
   `);
+  const getTotal = db.prepare("SELECT stored FROM daily_totals WHERE day = ?");
+  const addToTotal = db.prepare(`
+    INSERT INTO daily_totals (day, stored, over_source, over_total)
+      VALUES (:day, :stored, :over_source, :over_total)
+    ON CONFLICT (day) DO UPDATE SET
+      stored = stored + excluded.stored,
+      over_source = over_source + excluded.over_source,
+      over_total = over_total + excluded.over_total
+  `);
   // 記録は消さないので、最後の番号がそのまま件数になる。count(*) と違って表を端から数えない
   const count = db.prepare("SELECT coalesce(max(id), 0) AS n FROM attacks");
 
@@ -159,8 +191,33 @@ export function openStore(
       db.exec("BEGIN IMMEDIATE");
       try {
         const row = getDay.get(key, day) as { stored: number } | undefined;
-        const result: InsertResult =
-          (row?.stored ?? 0) < perSourceDailyLimit ? "stored" : "counted";
+        const total = getTotal.get(day) as { stored: number } | undefined;
+        // 同じ送り元の上限を先に見る（両方に届いていたら、送り元の上限で数えたことにする）
+        const over: "source" | "total" | null =
+          (row?.stored ?? 0) >= perSourceDailyLimit
+            ? "source"
+            : (total?.stored ?? 0) >= dailyStoredLimit
+              ? "total"
+              : null;
+        const result: InsertResult = over === null ? "stored" : "counted";
+        addToTotal.run({
+          day,
+          stored: over === null ? 1 : 0,
+          over_source: over === "source" ? 1 : 0,
+          over_total: over === "total" ? 1 : 0,
+        });
+        const entry = {
+          trap,
+          startedAt,
+          endedAt,
+          sourceIp,
+          country: geo.country,
+          city: geo.city,
+          latitude: geo.latitude,
+          longitude: geo.longitude,
+          asOrg: geo.asOrg,
+          detail,
+        };
         if (result === "stored") {
           insertAttack.run(
             trap,
@@ -177,20 +234,11 @@ export function openStore(
             geo.asOrg,
           );
           addToDay.run(key, day, 1, 0, endedAt);
-          rollups.add({
-            trap,
-            startedAt,
-            endedAt,
-            sourceIp,
-            country: geo.country,
-            city: geo.city,
-            latitude: geo.latitude,
-            longitude: geo.longitude,
-            asOrg: geo.asOrg,
-            detail,
-          });
+          rollups.add(entry);
         } else {
           addToDay.run(key, day, 0, 1, endedAt);
+          // 中身は捨てるが、時間・罠・場所ごとの件数と奪った時間には数える
+          rollups.addCountOnly(entry);
         }
         db.exec("COMMIT");
         return result;

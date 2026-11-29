@@ -174,6 +174,13 @@ if [ "$rows" = '[{"same":1}]' ]; then
 else
   fail "集計表の件数が、ためた記録の件数と食い違う: $rows"
 fi
+# 記録係は、1 日にためる総数の上限を確かめるため、日ごとの総数も数えている
+rows=$(query "select (select coalesce(sum(stored), 0) from daily_totals) = (select count(*) from attacks) as same")
+if [ "$rows" = '[{"same":1}]' ]; then
+  pass "日ごとの総数が、ためた記録の件数と一致する"
+else
+  fail "日ごとの総数が、ためた記録の件数と食い違う: $rows"
+fi
 rows=$(query "select count(*) as n from attacks where country is not null")
 if [ "$rows" = '[{"n":0}]' ]; then
   pass "住所録が無くても、記録は場所を空にしてたまる"
