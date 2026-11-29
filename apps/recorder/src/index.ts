@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
+import { createGeoLookup } from "./geo.ts";
 import { openStore } from "./store.ts";
 
 // 既定の置き場所は、起動した場所によらず apps/recorder/data/ にする
@@ -11,7 +12,18 @@ const maxBytes = Number(process.env.DB_MAX_BYTES) || undefined;
 // 同じ送り元の記録を、1 日に中身ごとためる件数。既定は 10,000 件
 const perSourceDailyLimit = Number(process.env.PER_SOURCE_DAILY_LIMIT) || undefined;
 const store = openStore(dbPath, { maxBytes, perSourceDailyLimit });
-const app = createApp(store);
+
+// 攻撃元の場所を割り出す住所録（GeoLite2）のフォルダ。渡されなければ割り出さない
+const geoDir = process.env.GEOIP_DIR;
+const geo = geoDir
+  ? createGeoLookup({
+      dir: geoDir,
+      onLoad: (file) => console.log(`住所録を読み込みました: ${file}`),
+      onError: (file, error) => console.error(`住所録を読めませんでした: ${file}`, error),
+    })
+  : null;
+await geo?.refresh();
+const app = createApp(store, geo ? (ip) => geo.lookup(ip) : undefined);
 
 // 既定は手元だけで待ち受ける。記録係は世界に開かない
 const hostname = process.env.HOST || "127.0.0.1";
@@ -28,6 +40,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     if (stopping) process.exit(1);
     stopping = true;
     server.close(() => {
+      geo?.close();
       store.close();
       process.exit(0);
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clip, formatHeld, formatHeldTotal, formatJst } from "./page.ts";
+import { clip, countryName, formatHeld, formatHeldTotal, formatJst } from "./page.ts";
 import { jstDayRange } from "./summary.ts";
 
 describe("長さと時刻の書き方", () => {
@@ -37,5 +37,13 @@ describe("長さと時刻の書き方", () => {
     expect(clip("abc", 3)).toBe("abc");
     expect(clip("abcd", 3)).toBe("ab…");
     expect(clip("🍵🍵🍵🍵", 3)).toBe("🍵🍵…");
+  });
+});
+
+describe("国の名前", () => {
+  it("国の 2 文字を日本語の名前にし、読めない書き方はそのまま出す", () => {
+    expect(countryName("JP")).toBe("日本");
+    expect(countryName("US")).toBe("アメリカ合衆国");
+    expect(countryName("12345")).toBe("12345");
   });
 });

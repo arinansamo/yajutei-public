@@ -3,7 +3,7 @@
  */
 import { z } from "zod";
 
-export { DB_SCHEMA_SQL } from "./db-schema.ts";
+export { ATTACK_ADDED_COLUMNS, DB_SCHEMA_SQL } from "./db-schema.ts";
 export { sourceKey } from "./source-key.ts";
 
 /** 罠の種類の一覧。 */

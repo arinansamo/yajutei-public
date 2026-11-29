@@ -9,6 +9,7 @@
 # つながり方:
 #   世界 ── edge（nginx） ──front── traps ──back── recorder
 #   Tailscale ── viewer（来客名簿のページ） … DB を読むだけ
+#   geoipupdate ── MaxMind … 攻撃元の場所の住所録（GeoLite2）を取り直す。記録係はそれを読むだけ
 #
 # - 世界から届くのは edge だけ。edge は罠にだけ中継し、自分から外へは出ない
 #   （サーバーでは、80 番 → 偽 WordPress、22 番と 2222 番 → SSH の時間稼ぎ）
@@ -20,6 +21,9 @@
 # - 記録の SQLite は、Docker の外の /srv/yajutei/data/attacks.sqlite に置く（RECORDER_DATA_DIR で変えられる）。
 #   コンテナを作り直しても、down しても消えない。フォルダは先に作り、番号 1000 の持ち物にしておく:
 #     sudo install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
+# - geoipupdate は、MaxMind の鍵が要るので、サーバーでだけ動かす（profile の geoip。COMPOSE_PROFILES=geoip で起こす）。
+#   外へ出られるのはこの箱だけで、持っているのは MaxMind の鍵だけ。罠・記録係・入口とはネットワークを分ける。
+#   住所録は /srv/yajutei/geoip（GEOIP_DIR）に置き、記録係は読み取り専用で借りる。住所録が無ければ、場所は空のまま記録する
 
 name: yajutei
 
@@ -86,10 +90,14 @@ services:
       DB_MAX_BYTES: "10737418240"
       # 同じ送り元（IPv6 は /64）の記録を、1 日に中身ごとためる件数。超えた分は件数だけ数える
       PER_SOURCE_DAILY_LIMIT: "10000"
+      # 攻撃元の場所を割り出す住所録（GeoLite2）のフォルダ。ファイルが変わったら 10 分以内に読み直す
+      GEOIP_DIR: /geoip
     volumes:
       # 記録の DB の実物は、Docker の外のサーバーのフォルダに置き、箱の中では /data として見せる。
       # 中の node（番号 1000）が書けるように、先に作っておく（サーバーでは server/setup.sh が作る）
       - ${RECORDER_DATA_DIR:-/srv/yajutei/data}:/data
+      # geoipupdate が取り直す住所録を、読むだけで借りる
+      - ${GEOIP_DIR:-/srv/yajutei/geoip}:/geoip:ro
     networks: [back]
     healthcheck:
       test:
@@ -102,7 +110,10 @@ services:
       start_period: 5s
       retries: 5
     init: true
-    mem_limit: 256m
+    # 住所録（GeoLite2 の City は数十 MB）を丸ごと読む。読み直すあいだは古い分と新しい分を両方持つので、
+    # いっとき 2 倍になる（記録係はふだん 22 MB（測った値）。City は約 60 MB・ASN は約 10 MB の見込みで、読み直しの山は 170 MB ほど）。
+    # 古い分を先に手放すと、そのあいだの記録の場所が空になるので、手放さずに上限のほうに余裕を持たせる
+    mem_limit: 320m
     pids_limit: 64
 
   viewer:
@@ -122,9 +133,39 @@ services:
       # ホストのファイアウォールで通す（Oracle のファイアウォールでも 3000 番は開けない）
       - "${VIEWER_BIND:-127.0.0.1}:${VIEWER_PORT:-3000}:3000"
     networks: [admin]
+    # 記録係が DB に新しい列（攻撃元の場所）を足し終えてから読み始める
+    depends_on:
+      recorder:
+        condition: service_healthy
     init: true
     mem_limit: 128m
     pids_limit: 64
+
+  # 攻撃元の場所の住所録（GeoLite2 の City と ASN）を、MaxMind から 1 日おきに取り直す（変わっていなければ落とさない）。
+  # MaxMind の公式のイメージ。ダイジェストで固定する
+  geoipupdate:
+    <<: *hardened
+    image: ghcr.io/maxmind/geoipupdate:v8.0.0@sha256:51e70dd6f16cd3e4d845ac02d09940b10772a75b9d741427d235a78570923c1d
+    profiles: [geoip]
+    environment:
+      GEOIPUPDATE_ACCOUNT_ID: "${GEOIPUPDATE_ACCOUNT_ID:-}"
+      GEOIPUPDATE_LICENSE_KEY_FILE: /run/secrets/maxmind_license_key
+      GEOIPUPDATE_EDITION_IDS: GeoLite2-City GeoLite2-ASN
+      GEOIPUPDATE_FREQUENCY: "24"
+    secrets: [maxmind_license_key]
+    volumes:
+      # 箱の中の root が書く。特別な権限は外してあるので、フォルダは root の持ち物にしておく（server/setup.sh）
+      - ${GEOIP_DIR:-/srv/yajutei/geoip}:/usr/share/GeoIP
+    tmpfs: [/tmp]
+    networks: [updates]
+    mem_limit: 128m
+    pids_limit: 32
+
+secrets:
+  # MaxMind の鍵。サーバーのファイルに 1 行で書いておく（server/setup.sh が空のファイルを用意する）。
+  # 箱の中の root がグループ（root）として読めるよう、持ち主は ubuntu・グループは root・640 にする
+  maxmind_license_key:
+    file: ${MAXMIND_LICENSE_KEY_FILE:-/srv/yajutei/secrets/maxmind-license-key}
 
 networks:
   # edge が世界から受けるためのネットワーク。
@@ -148,3 +189,7 @@ networks:
   # 罠と記録係のあいだ
   back:
     internal: true
+  # geoipupdate が MaxMind へ住所録を取りに行くためのネットワーク。外へ出られるのはここだけで、ほかの箱はいない
+  updates:
+    driver_opts:
+      com.docker.network.bridge.name: yajutei-upd

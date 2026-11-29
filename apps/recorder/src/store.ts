@@ -1,15 +1,19 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type AttackRecord, DB_SCHEMA_SQL, sourceKey } from "@yajutei/shared";
+import { ATTACK_ADDED_COLUMNS, type AttackRecord, DB_SCHEMA_SQL, sourceKey } from "@yajutei/shared";
+import { type Geo, NO_GEO } from "./geo.ts";
 
 /** 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限を超えたので件数だけ数えた。 */
 export type InsertResult = "stored" | "counted";
 
 /** 記録をためる口。 */
 export type Store = {
-  /** 記録を1件ためる。同じ送り元が 1 日の上限を超えていたら、中身は捨てて件数だけ数える。 */
-  insert: (record: AttackRecord) => InsertResult;
+  /**
+   * 記録を1件ためる。同じ送り元が 1 日の上限を超えていたら、中身は捨てて件数だけ数える。
+   * geo は攻撃元の IP から割り出した場所。割り出せなかったら省く（すべて NULL でためる）
+   */
+  insert: (record: AttackRecord, geo?: Geo) => InsertResult;
   /** たまっている記録の件数の目安（表を数えずに、最後の番号で答える）。 */
   count: () => number;
   /** ある送り元のある日（UTC の YYYY-MM-DD）の件数。中身ごとためた数と、数だけ数えた数。来ていなければ両方 0 */
@@ -58,10 +62,18 @@ export function openStore(
     PRAGMA max_page_count = ${Math.max(1, Math.floor(maxBytes / pageSize))};
   `);
   db.exec(DB_SCHEMA_SQL);
+  // 前からある DB には、あとから足した列が無いので足す（前の記録の分は NULL のまま）
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(attacks)").all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, type] of ATTACK_ADDED_COLUMNS) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE attacks ADD COLUMN ${name} ${type}`);
+  }
 
   const insertAttack = db.prepare(`
-    INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail,
+      country, city, latitude, longitude, asn, as_org)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const getDay = db.prepare(
     "SELECT stored, counted FROM source_days WHERE source_key = ? AND day = ?",
@@ -77,7 +89,7 @@ export function openStore(
   const count = db.prepare("SELECT coalesce(max(id), 0) AS n FROM attacks");
 
   return {
-    insert(record) {
+    insert(record, geo = NO_GEO) {
       const { trap, startedAt, endedAt, sourceIp, sourcePort, ...detail } = record;
       const key = sourceKey(sourceIp);
       // 日は記録の始まりの時刻（UTC の ISO 8601）の日付
@@ -89,7 +101,20 @@ export function openStore(
         const result: InsertResult =
           (row?.stored ?? 0) < perSourceDailyLimit ? "stored" : "counted";
         if (result === "stored") {
-          insertAttack.run(trap, startedAt, endedAt, sourceIp, sourcePort, JSON.stringify(detail));
+          insertAttack.run(
+            trap,
+            startedAt,
+            endedAt,
+            sourceIp,
+            sourcePort,
+            JSON.stringify(detail),
+            geo.country,
+            geo.city,
+            geo.latitude,
+            geo.longitude,
+            geo.asn,
+            geo.asOrg,
+          );
           addToDay.run(key, day, 1, 0, endedAt);
         } else {
           addToDay.run(key, day, 0, 1, endedAt);

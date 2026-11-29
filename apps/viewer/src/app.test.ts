@@ -32,6 +32,8 @@ type Row = {
   heldMs: number;
   sourceIp: string;
   detail: Record<string, unknown>;
+  /** 記録係が割り出した場所（国と回線の持ち主）。無ければ割り出せなかった記録 */
+  geo?: { country: string; asOrg: string };
 };
 
 /**
@@ -45,11 +47,20 @@ function setupDb(rows: Row[], sourceDays: [string, string, number, number][] = [
   writer.exec("PRAGMA journal_mode = WAL");
   writer.exec(DB_SCHEMA_SQL);
   const insert = writer.prepare(
-    "INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail) VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail, country, as_org) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
   for (const row of rows) {
     const endedAt = new Date(Date.parse(row.startedAt) + row.heldMs).toISOString();
-    insert.run(row.trap, row.startedAt, endedAt, row.sourceIp, 40000, JSON.stringify(row.detail));
+    insert.run(
+      row.trap,
+      row.startedAt,
+      endedAt,
+      row.sourceIp,
+      40000,
+      JSON.stringify(row.detail),
+      row.geo?.country ?? null,
+      row.geo?.asOrg ?? null,
+    );
   }
   const addDay = writer.prepare(
     "INSERT INTO source_days (source_key, day, stored, counted, last_at) VALUES (?, ?, ?, ?, ?)",
@@ -86,6 +97,7 @@ const ROWS: Row[] = [
       { username: "admin", password: "123456" },
       "python-requests/2.32",
     ),
+    geo: { country: "US", asOrg: "Google LLC" },
   },
   // 日本時間 11/29 10:00
   {
@@ -94,6 +106,7 @@ const ROWS: Row[] = [
     heldMs: 200,
     sourceIp: "203.0.113.1",
     detail: wp("GET", "/"),
+    geo: { country: "US", asOrg: "Google LLC" },
   },
   // 日本時間 11/28 23:00（昨日）
   {
@@ -102,6 +115,7 @@ const ROWS: Row[] = [
     heldMs: 1000,
     sourceIp: "198.51.100.2",
     detail: wp("POST", "/wp-login.php", { username: "admin", password: "123456" }),
+    geo: { country: "JP", asOrg: "NTT Communications" },
   },
   // 日本時間 11/29 11:00。今はもう無い罠の記録（ページは名前のまま出す）。HTTP でなくても、ログインを試していれば数える
   {
@@ -118,6 +132,7 @@ const ROWS: Row[] = [
     heldMs: 60 * 60_000,
     sourceIp: "192.0.2.4",
     detail: {},
+    geo: { country: "CN", asOrg: "Chinanet" },
   },
 ];
 
@@ -179,6 +194,34 @@ describe("来客名簿のページ", () => {
     expect(html).toContain(
       '<td class="n">1</td><td class="mono">POST</td><td class="mono">/wp-login.php</td><td class="n">2</td>',
     );
+  });
+
+  it("来客の国と回線を出し、国の番付を件数の多い順に出す", async () => {
+    const { reader } = setupDb(ROWS);
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary?.countries).toEqual([
+      { country: "US", count: 2, sources: 1 },
+      { country: "CN", count: 1, sources: 1 },
+      { country: "JP", count: 1, sources: 1 },
+    ]);
+    // 割り出せなかった記録（住所録を入れる前の記録など）は、国も回線も空
+    expect(summary?.recent[0]).toMatchObject({ trap: "retired-trap", country: null, asOrg: null });
+    expect(summary?.recent[1]).toMatchObject({ country: "US", asOrg: "Google LLC" });
+
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(html).toContain("<h2>どこの国から来たか</h2>");
+    expect(html).toContain(
+      '<td title="US">アメリカ合衆国</td><td class="n">2</td><td class="n">1</td>',
+    );
+    expect(html).toContain('<td title="CN">中国</td>');
+    expect(html).toContain('<td title="Google LLC">Google LLC</td>');
+    expect(html).toContain('<td title="">—</td>');
+  });
+
+  it("国の分かる来客がまだいなければ、国の番付の代わりにそう出す", async () => {
+    const { reader } = setupDb([ROWS[3] as Row]);
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(html).toContain("まだ国の分かる来客はいません");
   });
 
   it("番付は上位 20 までにする", async () => {

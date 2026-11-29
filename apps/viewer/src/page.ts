@@ -18,6 +18,10 @@ export const REFRESH_SECONDS = 30;
 const PATH_MAX = 80;
 /** 一覧で、道具の名前を切る長さ（文字）。 */
 const USER_AGENT_MAX = 60;
+/** 一覧で、回線の持ち主を切る長さ（文字）。 */
+const AS_ORG_MAX = 30;
+/** 国の 2 文字を、日本語の国の名前にする。 */
+const REGION_NAMES = new Intl.DisplayNames(["ja"], { type: "region" });
 /** 番付で、名前・合言葉・叩いたページを切る長さ（文字）。 */
 const RANK_TEXT_MAX = 80;
 
@@ -132,6 +136,19 @@ function filledBody(summary: Summary): Html {
   )}</tbody>
 </table></div>
 
+<h2>どこの国から来たか</h2>
+${
+  summary.countries.length === 0
+    ? html`<p class="sub">まだ国の分かる来客はいません（住所録を入れる前の記録は、国が空のままです）</p>`
+    : html`<div class="wrap"><table>
+<thead><tr><th>#</th><th>国</th><th>件数</th><th>送り元の数</th></tr></thead>
+<tbody>${summary.countries.map(
+        (row, i) =>
+          html`<tr><td class="n">${i + 1}</td><td title="${row.country}">${countryName(row.country)}</td><td class="n">${formatCount(row.count)}</td><td class="n">${formatCount(row.sources)}</td></tr>`,
+      )}</tbody>
+</table></div>`
+}
+
 <div class="cols">
 <section>
 <h2>試されたログインの番付（見ろよ見ろよ）</h2>
@@ -165,7 +182,7 @@ ${
 
 <h2>新しい来客（新しい順に ${summary.recent.length} 件）</h2>
 <div class="wrap"><table>
-<thead><tr><th>時刻（日本時間）</th><th>罠</th><th>送り元</th><th>叩いたページ</th><th>道具の名前</th><th>捕まえていた長さ</th><th>札</th></tr></thead>
+<thead><tr><th>時刻（日本時間）</th><th>罠</th><th>送り元</th><th>国</th><th>回線</th><th>叩いたページ</th><th>道具の名前</th><th>捕まえていた長さ</th><th>札</th></tr></thead>
 <tbody>${summary.recent.map(visitRow)}</tbody>
 </table></div>`;
 }
@@ -180,6 +197,8 @@ function visitRow(visit: Visit): Html {
 <td class="mono">${formatJst(visit.startedAt)}</td>
 <td>${trapName(visit.trap)}</td>
 <td class="mono">${visit.sourceIp}</td>
+<td title="${visit.country ?? ""}">${visit.country === null ? "—" : countryName(visit.country)}</td>
+<td title="${visit.asOrg ?? ""}">${visit.asOrg === null ? "—" : clip(visit.asOrg, AS_ORG_MAX)}</td>
 <td class="mono" title="${page ?? ""}">${page === null ? "—" : clip(page, PATH_MAX)}</td>
 <td class="mono" title="${visit.userAgent ?? ""}">${visit.userAgent === null ? "—" : clip(visit.userAgent, USER_AGENT_MAX)}</td>
 <td class="n">${formatHeld(visit.heldMs)}</td>
@@ -193,6 +212,18 @@ function visitRow(visit: Visit): Html {
  */
 function trapName(trap: string): string {
   return TRAP_NAMES[trap] ?? trap;
+}
+
+/**
+ * 国の 2 文字（ISO 3166-1）を、日本語の国の名前にする（JP → 日本）。読めない書き方なら、そのまま返す。
+ * @param code 国の 2 文字
+ */
+export function countryName(code: string): string {
+  try {
+    return REGION_NAMES.of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 /**

@@ -154,6 +154,18 @@ if grep -q '野獣邸' <<<"$page" && grep -q 'SSH の時間稼ぎ' <<<"$page" &&
 else
   fail "来客名簿のページが開けないか、記録が出ない"
 fi
+# 記録係が DB に場所の列を足してあり、ページがそれを読める。CI には住所録が無いので、国は空のまま
+if grep -q 'どこの国から来たか' <<<"$page" && grep -q 'まだ国の分かる来客はいません' <<<"$page"; then
+  pass "来客名簿のページが、場所の列を読める（住所録が無いあいだは国が空）"
+else
+  fail "来客名簿のページに、国の番付の欄が出ない"
+fi
 cannot_reach viewer "http://1.1.1.1/"
+rows=$(query "select count(*) as n from attacks where country is not null")
+if [ "$rows" = '[{"n":0}]' ]; then
+  pass "住所録が無くても、記録は場所を空にしてたまる"
+else
+  fail "住所録が無いのに、場所の入った記録がある: $rows"
+fi
 
 exit "$failed"

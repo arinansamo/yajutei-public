@@ -77,17 +77,32 @@ usermod -aG docker ubuntu
 install -d -m 755 /srv/yajutei
 install -d -o 1000 -g 1000 -m 755 /srv/yajutei/data
 
+# ---- 攻撃元の場所の住所録（GeoLite2）と、MaxMind の鍵の置き場所 ----
+# 住所録は geoipupdate の箱の中の root が書き、記録係（番号 1000）が読む。特別な権限を外した root でも書けるよう、root の持ち物にする
+install -d -m 755 /srv/yajutei/geoip
+# MaxMind の鍵は、ubuntu が VS Code などで書き込めて、geoipupdate の箱の中の root がグループ（root）として読める形にする。
+# 中身が空のファイルを用意するだけで、鍵そのものは書かない（鍵は自分で 1 行貼る）
+install -d -o ubuntu -g root -m 750 /srv/yajutei/secrets
+if [ ! -e /srv/yajutei/secrets/maxmind-license-key ]; then
+  install -o ubuntu -g root -m 640 /dev/null /srv/yajutei/secrets/maxmind-license-key
+fi
+
 # ---- 入口（edge）と来客名簿のページ（viewer）の通信を、ホストのファイアウォールで絞る ----
 # docker/compose.yaml の internet ネットワーク（ホスト側の差し口 yajutei-inet）から外へ向かう
 # 新しい通信を落とす。世界から edge へ来た通信への返事は「新しい通信」ではないので通る。
 # 罠が乗っ取られて edge から外を叩こうとしても、ここで止まる。
 # 来客名簿のページ（差し口 yajutei-admin）も同じく外へは出さず、Tailscale（tailscale0）から来た通信だけを通す。
+# 住所録を取り直す geoipupdate（差し口 yajutei-upd）は外へ出る必要があるが、HTTPS（TCP の 443 番）だけにする。
+# 名前の引き当ては Docker が箱の外で代わりにするので、53 番を開けなくても困らない。
+# 宛先（MaxMind）までは絞らない。MaxMind の IP は決まっておらず、IP で絞ると取り直せなくなるため。
+# この箱が持っているのは MaxMind の鍵だけで、読み取り専用・特別な権限なしで動くので、443 番までで良しとする。
 # Docker が自分で作る規則の前に入る DOCKER-USER の鎖に足し、起動のたびに Docker のあとで入れ直す
 cat > /usr/local/sbin/yajutei-egress-firewall <<'SH'
 #!/bin/sh
 # yajutei のコンテナの通信を、ホストのファイアウォールで絞る（server/setup.sh が置いたもの）
 #   - 入口（edge、差し口 yajutei-inet）と来客名簿のページ（viewer、差し口 yajutei-admin）から外へ向かう、新しい通信を落とす
 #   - 来客名簿のページへは、Tailscale（tailscale0）から来た新しい通信だけを通す
+#   - 住所録を取り直す geoipupdate（差し口 yajutei-upd）から外へは、HTTPS（TCP の 443 番）だけを通す
 set -eu
 iptables -N DOCKER-USER 2>/dev/null || true
 add() {
@@ -96,11 +111,13 @@ add() {
 add -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP
 add -i yajutei-admin ! -o yajutei-admin -m conntrack --ctstate NEW -j DROP
 add -o yajutei-admin ! -i tailscale0 -m conntrack --ctstate NEW -j DROP
+add -i yajutei-upd ! -o yajutei-upd ! -p tcp -m conntrack --ctstate NEW -j DROP
+add -i yajutei-upd ! -o yajutei-upd -p tcp ! --dport 443 -m conntrack --ctstate NEW -j DROP
 SH
 chmod 755 /usr/local/sbin/yajutei-egress-firewall
 cat > /etc/systemd/system/yajutei-egress-firewall.service <<'UNIT'
 [Unit]
-Description=yajutei: block new outbound connections from the edge container
+Description=yajutei: restrict container traffic (edge/viewer egress, viewer via Tailscale only, geoipupdate HTTPS only)
 After=docker.service
 Requires=docker.service
 PartOf=docker.service

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "./app.ts";
 import { openStore, type Store, type StoreOptions } from "./store.ts";
@@ -11,6 +15,7 @@ const record = {
 };
 
 const stores: Store[] = [];
+const dirs: string[] = [];
 /** メモリの上だけの SQLite で記録係を作る。 */
 function setup(options?: StoreOptions) {
   const store = openStore(":memory:", options);
@@ -19,6 +24,7 @@ function setup(options?: StoreOptions) {
 }
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 /** JSON の記録を送る。 */
@@ -129,5 +135,92 @@ describe("GET /health", () => {
     await post(app, record);
     const body = await (await app.request("/health")).json();
     expect(body).toEqual({ ok: true, traps: ["wordpress", "ssh-tarpit"], records: 2 });
+  });
+});
+
+describe("攻撃元の場所", () => {
+  /** 一時フォルダに DB のファイルを置く（中身を外から読んで確かめるため）。 */
+  function tempDb(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "yajutei-recorder-"));
+    dirs.push(dir);
+    return path.join(dir, "attacks.sqlite");
+  }
+
+  /** DB の中の記録を、場所の列だけ読む。 */
+  function geoRows(file: string) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db
+        .prepare(
+          "SELECT source_ip, country, city, latitude, longitude, asn, as_org FROM attacks ORDER BY id",
+        )
+        .all();
+    } finally {
+      db.close();
+    }
+  }
+
+  it("割り出した場所を、記録と一緒にためる", async () => {
+    const file = tempDb();
+    const store = openStore(file);
+    stores.push(store);
+    const app = createApp(store, (ip) => ({
+      country: "JP",
+      city: "東京",
+      latitude: 35.6893,
+      longitude: 139.6899,
+      asn: 15169,
+      asOrg: `Google LLC (${ip})`,
+    }));
+    expect((await post(app, record)).status).toBe(201);
+    expect(geoRows(file)).toEqual([
+      {
+        source_ip: "198.51.100.7",
+        country: "JP",
+        city: "東京",
+        latitude: 35.6893,
+        longitude: 139.6899,
+        asn: 15169,
+        as_org: "Google LLC (198.51.100.7)",
+      },
+    ]);
+  });
+
+  it("前からある DB には場所の列を足し、前の記録の場所は空のままにする", async () => {
+    const file = tempDb();
+    // 場所の列を足す前の表の形
+    const old = new DatabaseSync(file);
+    old.exec(`
+      CREATE TABLE attacks (
+        id INTEGER PRIMARY KEY, trap TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
+        source_ip TEXT NOT NULL, source_port INTEGER NOT NULL, detail TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail)
+        VALUES ('ssh-tarpit', '2026-11-28T00:00:00.000Z', '2026-11-28T00:00:01.000Z', '192.0.2.9', 1, '{}');
+    `);
+    old.close();
+
+    const store = openStore(file);
+    stores.push(store);
+    const app = createApp(store);
+    expect((await post(app, record)).status).toBe(201);
+    const empty = {
+      country: null,
+      city: null,
+      latitude: null,
+      longitude: null,
+      asn: null,
+      as_org: null,
+    };
+    expect(geoRows(file)).toEqual([
+      { source_ip: "192.0.2.9", ...empty },
+      { source_ip: "198.51.100.7", ...empty },
+    ]);
+    // 開き直しても、列を足し直そうとして失敗しない
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const again = openStore(file);
+    stores.push(again);
+    expect(again.count()).toBe(2);
   });
 });

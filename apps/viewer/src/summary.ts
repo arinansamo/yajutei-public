@@ -25,12 +25,26 @@ export type LoginRank = { username: string; password: string; count: number };
 /** よく叩かれたページ 1 つ。 */
 export type PathRank = { method: string; path: string; count: number };
 
+/** 来た国 1 つ。 */
+export type CountryRank = {
+  /** 国（ISO 3166-1 の 2 文字） */
+  country: string;
+  /** 件数 */
+  count: number;
+  /** 送り元（IP アドレス）の数 */
+  sources: number;
+};
+
 /** 新しい来客 1 件。 */
 export type Visit = {
   /** 来た時刻（ISO 8601、UTC） */
   startedAt: string;
   trap: string;
   sourceIp: string;
+  /** 送り元の国（ISO 3166-1 の 2 文字）。割り出せなかったか、住所録を入れる前の記録なら null */
+  country: string | null;
+  /** 送り元の回線の持ち主（Google LLC など）。割り出せなければ null */
+  asOrg: string | null;
   /** HTTP のメソッド。HTTP でない罠なら null */
   method: string | null;
   /** 叩いたページ。HTTP でない罠なら null */
@@ -60,6 +74,8 @@ export type Summary = {
   logins: LoginRank[];
   /** よく叩かれたページの番付 */
   paths: PathRank[];
+  /** 来た国の番付（国の分かる記録だけ） */
+  countries: CountryRank[];
   /** 新しい来客の一覧（新しい順） */
   recent: Visit[];
 };
@@ -141,9 +157,16 @@ export function readSummary(
         GROUP BY method, path ORDER BY count DESC, path, method LIMIT ${RANKING_SIZE}`,
       )
       .all(excluded) as { method: unknown; path: unknown; count: number }[];
+    const countries = db
+      .prepare(
+        `SELECT country, count(*) AS count, count(DISTINCT source_ip) AS sources
+        FROM attacks WHERE country IS NOT NULL AND ${NOT_EXCLUDED}
+        GROUP BY country ORDER BY count DESC, country LIMIT ${RANKING_SIZE}`,
+      )
+      .all(excluded) as { country: string; count: number; sources: number }[];
     const recent = db
       .prepare(
-        `SELECT started_at, trap, source_ip, ${HELD_MS} AS held_ms,
+        `SELECT started_at, trap, source_ip, country, as_org, ${HELD_MS} AS held_ms,
           json_extract(detail, '$.method') AS method,
           json_extract(detail, '$.path') AS path,
           json_extract(detail, '$.userAgent') AS user_agent,
@@ -155,6 +178,8 @@ export function readSummary(
       started_at: string;
       trap: string;
       source_ip: string;
+      country: string | null;
+      as_org: string | null;
       held_ms: number;
       method: unknown;
       path: unknown;
@@ -180,6 +205,11 @@ export function readSummary(
         path: textOf(row.path) ?? "",
         count: row.count,
       })),
+      countries: countries.map((row) => ({
+        country: row.country,
+        count: row.count,
+        sources: row.sources,
+      })),
       recent: recent.map((row) => {
         const method = textOf(row.method);
         const path = textOf(row.path);
@@ -187,6 +217,8 @@ export function readSummary(
           startedAt: row.started_at,
           trap: row.trap,
           sourceIp: row.source_ip,
+          country: row.country,
+          asOrg: row.as_org,
           method,
           path,
           userAgent: textOf(row.user_agent),

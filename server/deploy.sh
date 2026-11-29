@@ -14,6 +14,8 @@
 #   VIEWER_BIND=0.0.0.0 にしても、来客名簿のページには Tailscale からしか届かない（server/setup.sh のファイアウォール）
 #   サーバーの中の住所は、公開 IP が向く先（Oracle では 10.0.0.x）。サーバーで `ip -4 route get 1.1.1.1` の src に出る。
 #   22 番を時間稼ぎに回す前に、tailscale up のあとで server/setup.sh を流し、本物の SSH を Tailscale の住所だけにしておく
+# - GEOIPUPDATE_ACCOUNT_ID=<MaxMind の Account ID> を渡すと、攻撃元の場所の住所録を取り直す箱（geoipupdate）も立ち上げる。
+#   鍵は、サーバーの /srv/yajutei/secrets/maxmind-license-key に 1 行で書いておく（server/setup.sh が空のファイルを用意する）
 set -euo pipefail
 
 TARGET="${1:?送り先を ubuntu@<サーバー> の形で渡してください}"
@@ -31,6 +33,11 @@ VIEWER_PORT="${VIEWER_PORT:-3000}"
 VIEWER_EXCLUDE_SOURCES="${VIEWER_EXCLUDE_SOURCES:-}"
 # 記録の DB を置くサーバーのフォルダ（docker/compose.yaml の既定と同じ）
 RECORDER_DATA_DIR="${RECORDER_DATA_DIR:-/srv/yajutei/data}"
+# MaxMind の Account ID。渡したときだけ、住所録を取り直す箱を立ち上げる（compose の profile の geoip）
+GEOIPUPDATE_ACCOUNT_ID="${GEOIPUPDATE_ACCOUNT_ID:-}"
+MAXMIND_LICENSE_KEY_FILE="${MAXMIND_LICENSE_KEY_FILE:-/srv/yajutei/secrets/maxmind-license-key}"
+COMPOSE_PROFILES=""
+if [ -n "$GEOIPUPDATE_ACCOUNT_ID" ]; then COMPOSE_PROFILES=geoip; fi
 REMOTE_DIR=yajutei
 
 cd "$(git rev-parse --show-toplevel)"
@@ -63,9 +70,17 @@ if [ -n "$busy" ]; then
   exit 1
 fi
 
+# 住所録を取り直す箱を立ち上げるなら、MaxMind の鍵が書いてあるかを先に確かめる（中身は読まない）。
+# 空のまま立ち上げると、箱が鍵を読めずに止まり続ける
+if [ -n "$COMPOSE_PROFILES" ] && ! ssh_ "test -s ${MAXMIND_LICENSE_KEY_FILE}"; then
+  echo "${TARGET} の ${MAXMIND_LICENSE_KEY_FILE} が無いか、空です。" >&2
+  echo "先に server/setup.sh を流し、そのファイルに MaxMind の鍵を 1 行で書いてください" >&2
+  exit 1
+fi
+
 # サーバーのシェルに渡す環境変数。空白や ; などが入っていても、そのままの値として渡るように引用しておく
 COMPOSE_ENV=""
-for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR; do
+for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR GEOIPUPDATE_ACCOUNT_ID MAXMIND_LICENSE_KEY_FILE COMPOSE_PROFILES; do
   COMPOSE_ENV+="$name=$(printf '%q' "${!name}") "
 done
 
