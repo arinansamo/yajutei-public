@@ -3,7 +3,23 @@
  */
 import { z } from "zod";
 
-export { ATTACK_ADDED_COLUMNS, DB_SCHEMA_SQL } from "./db-schema.ts";
+export {
+  ATTACK_ADDED_COLUMNS,
+  DB_SCHEMA_SQL,
+  DEFAULT_DB_MAX_BYTES,
+  type LimitedRollupTable,
+  ROLLUP_ROW_LIMITS,
+  ROLLUP_TABLES,
+  type RollupTable,
+} from "./db-schema.ts";
+export {
+  type BackfillResult,
+  backfillRollups,
+  createRollupWriter,
+  type RollupEntry,
+  type RollupOptions,
+  type RollupWriter,
+} from "./rollup.ts";
 export { sourceKey } from "./source-key.ts";
 
 /** 罠の種類の一覧。 */
@@ -41,6 +57,28 @@ export const IpAddressSchema = z.union([z.ipv4(), z.ipv6()]).transform((value) =
   const low = Number.parseInt(mapped[2] as string, 16);
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".");
 });
+
+/**
+ * 除ける送り元の指定（カンマ区切りの IP アドレス）を読み、記録と同じ書き方にそろえる。
+ * 記録係（集計に入れない送り元）と来客名簿（一覧に出さない送り元）が、同じ読み方をする。
+ * 書き間違いがあると自分たちの試しの分が数えられてしまうので、読めないものがあれば止める。
+ * @param value 環境変数（EXCLUDE_SOURCES や VIEWER_EXCLUDE_SOURCES）の中身。無ければ undefined
+ * @returns そろえた IP アドレスの一覧
+ * @throws IP アドレスとして読めないものがあったとき
+ */
+export function parseExcludeSources(value: string | undefined): string[] {
+  if (value === undefined) return [];
+  const result: string[] = [];
+  for (const item of value.split(",")) {
+    const trimmed = item.trim();
+    if (trimmed === "") continue;
+    const parsed = IpAddressSchema.safeParse(trimmed);
+    if (!parsed.success)
+      throw new Error(`除ける送り元に、IP アドレスでないものがあります: ${trimmed}`);
+    result.push(parsed.data);
+  }
+  return [...new Set(result)];
+}
 
 /** 罠の種類によらず、どの記録にもある項目。 */
 const base = {

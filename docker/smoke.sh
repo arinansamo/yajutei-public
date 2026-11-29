@@ -160,7 +160,20 @@ if grep -q 'どこの国から来たか' <<<"$page" && grep -q 'まだ国の分�
 else
   fail "来客名簿のページに、国の番付の欄が出ない"
 fi
+# 満杯メーターに、DB の使っている大きさと上限（10 GiB）が出る
+if grep -q '記録の置き場' <<<"$page" && grep -q ' / 10 GiB</span>' <<<"$page"; then
+  pass "来客名簿のページに、満杯メーター（使っている大きさと上限）が出る"
+else
+  fail "来客名簿のページに、満杯メーターが出ない"
+fi
 cannot_reach viewer "http://1.1.1.1/"
+# 記録係は、ためた記録を消さない集計表にも足している（ここまでの記録は、どれも除ける送り元ではない）
+rows=$(query "select (select coalesce(sum(count), 0) from rollup_hours) = (select count(*) from attacks) as same")
+if [ "$rows" = '[{"same":1}]' ]; then
+  pass "集計表の件数が、ためた記録の件数と一致する"
+else
+  fail "集計表の件数が、ためた記録の件数と食い違う: $rows"
+fi
 rows=$(query "select count(*) as n from attacks where country is not null")
 if [ "$rows" = '[{"n":0}]' ]; then
   pass "住所録が無くても、記録は場所を空にしてたまる"

@@ -2,10 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DB_SCHEMA_SQL } from "@yajutei/shared";
+import { backfillRollups, DB_SCHEMA_SQL, parseExcludeSources } from "@yajutei/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { createViewerApp } from "./app.ts";
-import { parseExcludeSources, readSummary } from "./summary.ts";
+import { readSummary } from "./summary.ts";
+import { readDbUsage } from "./usage.ts";
 
 /** 今の時刻。日本時間で 2026-11-29 12:00。 */
 const NOW = new Date("2026-11-29T03:00:00.000Z");
@@ -38,9 +39,17 @@ type Row = {
 
 /**
  * 記録係と同じ表を一時フォルダに作って記録を入れ、本番と同じく読むだけの口で開いた DB を返す。
+ * 集計表は、記録係が前からある DB を開いたときと同じ数え直し（backfillRollups）で埋める。
  * 書き手は WAL のまま開きっぱなしにして、記録係が動いている最中に読むのと同じ形にする。
+ * @param rows 記録
+ * @param sourceDays 送り元と日ごとの件数（送り元・日・中身ごとためた数・数だけ数えた数）
+ * @param excludeSources 記録係が集計表に入れない送り元（記録係の EXCLUDE_SOURCES）
  */
-function setupDb(rows: Row[], sourceDays: [string, string, number, number][] = []) {
+function setupDb(
+  rows: Row[],
+  sourceDays: [string, string, number, number][] = [],
+  excludeSources: readonly string[] = [],
+) {
   const file = tempDbPath();
   const writer = new DatabaseSync(file);
   dbs.push(writer);
@@ -68,9 +77,10 @@ function setupDb(rows: Row[], sourceDays: [string, string, number, number][] = [
   for (const [key, day, stored, counted] of sourceDays) {
     addDay.run(key, day, stored, counted, `${day}T00:00:00.000Z`);
   }
+  backfillRollups(writer, { excludeSources });
   const reader = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   dbs.push(reader);
-  return { writer, reader };
+  return { file, writer, reader };
 }
 
 /** 偽 WordPress の記録の detail。 */
@@ -238,7 +248,7 @@ describe("来客名簿のページ", () => {
     expect(summary?.paths).toHaveLength(20);
   });
 
-  it("新しい来客を、新しい順に 50 件まで、日本時間で出す", async () => {
+  it("新しい来客を、新しい順に 100 件まで、日本時間で出す", async () => {
     const { reader } = setupDb(ROWS);
     const summary = readSummary(reader, { now: NOW, excludeSources: [] });
     expect(summary?.recent.map((visit) => visit.trap)).toEqual([
@@ -272,7 +282,7 @@ describe("来客名簿のページ", () => {
     expect(html).toContain('<span class="tag tag-attack">攻撃</span>');
     expect(html).toContain('<span class="tag tag-scout">下見</span>');
 
-    const many: Row[] = Array.from({ length: 60 }, (_, i) => ({
+    const many: Row[] = Array.from({ length: 110 }, (_, i) => ({
       trap: "wordpress",
       startedAt: new Date(Date.parse("2026-11-29T00:00:00.000Z") + i * 1000).toISOString(),
       heldMs: 10,
@@ -281,8 +291,9 @@ describe("来客名簿のページ", () => {
     }));
     const { reader: manyReader } = setupDb(many);
     const recent = readSummary(manyReader, { now: NOW, excludeSources: [] })?.recent ?? [];
-    expect(recent).toHaveLength(50);
-    expect(recent[0]?.startedAt).toBe("2026-11-29T00:00:59.000Z");
+    expect(recent).toHaveLength(100);
+    expect(recent[0]?.startedAt).toBe("2026-11-29T00:01:49.000Z");
+    expect(recent[99]?.startedAt).toBe("2026-11-29T00:00:10.000Z");
   });
 
   it("長い道具の名前は切り、全体は title に入れる", async () => {
@@ -342,6 +353,9 @@ describe("来客名簿のページ", () => {
 
   it("除ける送り元は、どの数字・番付・一覧にも数えない", async () => {
     const mine = "2001:db8:0:1::99";
+    // 書き方の違う IPv6 も、記録と同じ書き方にそろえて除ける
+    const excludeSources = parseExcludeSources(" 192.0.2.99 , 2001:DB8:0:1:0:0:0:99,");
+    // 数字と番付は、記録係が除ける送り元を集計表に入れないことで除く。一覧と上限を超えた件数は、名簿の側で除く
     const { reader } = setupDb(
       [
         ...ROWS,
@@ -370,9 +384,8 @@ describe("来客名簿のページ", () => {
         ["192.0.2.99", "2026-11-29", 1, 1000],
         ["2001:db8:0:1::/64", "2026-11-29", 1, 2000],
       ],
+      excludeSources,
     );
-    // 書き方の違う IPv6 も、記録と同じ書き方にそろえて除ける
-    const excludeSources = parseExcludeSources(" 192.0.2.99 , 2001:DB8:0:1:0:0:0:99,");
     const summary = readSummary(reader, { now: NOW, excludeSources });
     expect(summary).toMatchObject({
       total: 5,
@@ -446,17 +459,114 @@ describe("GET /health", () => {
   });
 });
 
-describe("除ける送り元の指定", () => {
-  it("カンマで分け、空白と空の項目を捨て、記録と同じ書き方にそろえる", () => {
-    expect(parseExcludeSources(undefined)).toEqual([]);
-    expect(parseExcludeSources("")).toEqual([]);
-    expect(parseExcludeSources(" 192.0.2.1, ,::ffff:192.0.2.1,2001:DB8::1 ")).toEqual([
-      "192.0.2.1",
-      "2001:db8::1",
-    ]);
+describe("集計表から読む数字", () => {
+  /** 生の記録の多い・少ないにかかわらない、ページに出す数字と番付（新しい来客の一覧を除いたもの）。 */
+  function numbers(reader: DatabaseSync) {
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary).not.toBeNull();
+    const { recent: _recent, ...rest } = summary as NonNullable<typeof summary>;
+    return rest;
+  }
+
+  it("古い生の記録を消しても、ページの数字と番付は変わらない", async () => {
+    const { writer, reader } = setupDb(ROWS, [["203.0.113.1", "2026-11-29", 2, 7]]);
+    const before = numbers(reader);
+    const app = createViewerApp({ openDb: () => reader, now: () => NOW });
+    const beforeHtml = await page(app);
+
+    // 満杯が近づいて、古い生の記録を DB から消したとき（日本時間で今日より前のものと、今日の早い分）
+    writer.exec("DELETE FROM attacks WHERE started_at < '2026-11-29T01:00:00.000Z'");
+    expect(writer.prepare("SELECT count(*) AS n FROM attacks").get()).toEqual({ n: 2 });
+
+    expect(numbers(reader)).toEqual(before);
+    const afterHtml = await page(app);
+    for (const text of [
+      'これまでの来客</span><span class="num">5</span>',
+      '今日の来客（日本時間）</span><span class="num">4</span>',
+      '送り元の数</span><span class="num">4</span>',
+      '奪った時間（迫真）</span><span class="num">1時間5分2秒</span>',
+      '<td title="JP">日本</td><td class="n">1</td><td class="n">1</td>',
+      '<td class="mono">admin</td><td class="mono">123456</td><td class="n">2</td>',
+    ]) {
+      expect(beforeHtml).toContain(text);
+      expect(afterHtml).toContain(text);
+    }
+    // 新しい来客の一覧だけは生の記録を読むので、消した分は出なくなる
+    expect(afterHtml).not.toContain('<td class="mono">2026-11-28 23:00:00</td>');
   });
 
-  it("IP アドレスでないものがあれば止める", () => {
-    expect(() => parseExcludeSources("192.0.2.1,localhost")).toThrow(/localhost/);
+  it("集計表が行の数の上限に達して入れられなかった分は、番付に混ぜずに断り書きで出す", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    const app = createViewerApp({ openDb: () => reader, now: () => NOW });
+    expect(await page(app)).not.toContain("その他（上限を超えた分）");
+
+    writer.exec(
+      "INSERT INTO rollup_spill (name, count) VALUES ('rollup_logins', 1234), ('rollup_sources', 5)",
+    );
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary?.spilled).toEqual({ sources: 5, logins: 1234, paths: 0 });
+    // 番付と送り元の数は、表にある分だけ
+    expect(summary?.logins).toHaveLength(2);
+    expect(summary?.sources).toBe(4);
+    const html = await page(app);
+    expect(html).toContain(
+      "その他（上限を超えた分）: 1,234 件。ログインの表が上限の行数に達したあとに来た新しい値は、番付に入っていません",
+    );
+    expect(html).toContain(
+      "その他（上限を超えた分）: 5 件。送り元の表が上限の行数に達したあとに来た新しい値は、送り元の数に入っていません",
+    );
+    expect(html).not.toContain("ページの表が上限");
+  });
+
+  it("集計表をまだ作っていない古い DB では、落ちずに「まだ来客なし」と出す", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    writer.exec("DROP TABLE rollup_hours");
+    expect(readSummary(reader, { now: NOW, excludeSources: [] })).toBeNull();
+    expect(await page(createViewerApp({ openDb: () => reader, now: () => NOW }))).toContain(
+      "まだ来客なし",
+    );
+  });
+});
+
+describe("満杯メーター", () => {
+  it("DB の本体と WAL の一時ファイルの大きさを合わせて、上限と並べて出す", async () => {
+    const { file, reader } = setupDb(ROWS);
+    const usage = readDbUsage(file, 10 * 1024 ** 3);
+    expect(usage?.maxBytes).toBe(10 * 1024 ** 3);
+    // 書き手が開いたままなので、書いた分は WAL の一時ファイルにもある
+    expect(usage?.usedBytes).toBeGreaterThan(0);
+
+    const html = await page(
+      createViewerApp({
+        openDb: () => reader,
+        now: () => NOW,
+        usage: () => ({ usedBytes: 32 * 1024, maxBytes: 10 * 1024 ** 3 }),
+      }),
+    );
+    expect(html).toContain(
+      '<div class="card usage-ok"><span class="k">記録の置き場</span><span class="num">0.0%</span>',
+    );
+    expect(html).toContain('<span class="of">32 KiB / 10 GiB</span>');
+  });
+
+  it("DB のファイルがまだ無ければ測らず、メーターを出さない", async () => {
+    expect(readDbUsage(tempDbPath(), 1024)).toBeNull();
+    const html = await page(createViewerApp({ openDb: () => null, now: () => NOW }));
+    expect(html).not.toContain("記録の置き場");
+  });
+
+  it("来客がまだいなくても、メーターは出す", async () => {
+    const html = await page(
+      createViewerApp({
+        openDb: () => null,
+        now: () => NOW,
+        usage: () => ({ usedBytes: 950, maxBytes: 1000 }),
+      }),
+    );
+    expect(html).toContain("まだ来客なし");
+    expect(html).toContain(
+      '<div class="card usage-full"><span class="k">記録の置き場（9 割を超えました。もうすぐ満杯）</span><span class="num">95.0%</span>',
+    );
+    expect(html).toContain('<span style="width:95.0%"></span>');
   });
 });

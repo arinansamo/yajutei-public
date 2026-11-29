@@ -5,7 +5,46 @@
  * 時刻はミリ秒まで書いた UTC の ISO 8601 で入れるので、文字列の並びがそのまま時刻の並びになる。
  * 何度流しても同じ表ができる（もうあれば何もしない）。
  * あとから足した列は、前からある DB には ATTACK_ADDED_COLUMNS を見て足す（記録係が開くときに足す）。
+ *
+ * rollup_ で始まる表は、消さない集計表。記録係が attacks に 1 件ためるたびに、同じまとまりの中で足す（rollup.ts）。
+ * 画面に出す数字（これまでの件数・奪った時間・国ごとの件数・番付など）はここから読むので、
+ * DB が満杯に近づいて古い生の記録を消しても、数字は減らない。ページを開くたびに生の記録を全部数え直さずにも済む。
+ * 主キーに入る文字の列は、分からないときも NULL ではなく '' にする（NULL どうしは同じ束にまとまらないため）。
+ *
+ * 送り元・ログイン・ページの集計表は、攻撃者が送る値の種類だけ行が増える。でたらめな値を送り続けられると、
+ * 消さない表が DB を埋め、生の記録までためられなくなるので、行の数に上限（ROLLUP_ROW_LIMITS）を置く。
+ * 上限に達した表には新しい行を作らず、新しい値の分は rollup_spill の 1 行に件数だけ足す（前からある行は今までどおり足す）。
  */
+
+/** 消さない集計表の名前。前からある DB に無い表は、記録係が開くときに作り、今ある生の記録から一度だけ数え直して入れる。 */
+export const ROLLUP_TABLES = [
+  "rollup_hours",
+  "rollup_sources",
+  "rollup_logins",
+  "rollup_paths",
+] as const;
+
+/** 消さない集計表の名前の型。 */
+export type RollupTable = (typeof ROLLUP_TABLES)[number];
+
+/**
+ * 攻撃者が送る値で行が増える集計表の、行の数の上限。DB の上限（サーバーでは 10 GiB）に比べて十分小さくなるよう決める。
+ * 大きさは、索引の分も含めた 1 行あたりの見積もり（ふつうの値の場合と、いちばん長い値を送られ続けた場合）。
+ */
+export const ROLLUP_ROW_LIMITS = {
+  // 送り元（IPv4 か IPv6 の /64）。1 行 200 バイトほどで、20 万行で 40 MB ほど
+  rollup_sources: 200_000,
+  // 名前と合言葉（それぞれ 256 文字まで）。ふつうは 1 行 100 バイトほどで 10 MB、いちばん長いと 1 行 1〜3 KB で 100〜300 MB
+  rollup_logins: 100_000,
+  // メソッドとページ（2048 文字まで）。ふつうは 1 行 200 バイトほどで 10 MB、いちばん長いと 1 行 4 KB ほどで 200 MB
+  rollup_paths: 50_000,
+} as const;
+
+/** 行の数に上限のある集計表の名前の型。 */
+export type LimitedRollupTable = keyof typeof ROLLUP_ROW_LIMITS;
+
+/** DB の大きさの上限（バイト）の既定。記録係の上限にも、来客名簿の満杯メーターにも使う。 */
+export const DEFAULT_DB_MAX_BYTES = 1024 ** 3;
 
 /**
  * attacks にあとから足した列。前からある DB には無いので、記録係が開くときに足す。
@@ -44,5 +83,54 @@ CREATE TABLE IF NOT EXISTS source_days (
   counted INTEGER NOT NULL,
   last_at TEXT NOT NULL,
   PRIMARY KEY (source_key, day)
+) STRICT, WITHOUT ROWID;
+-- 1 時間（UTC の 'YYYY-MM-DDTHH'）・罠・国・都市ごとの件数と、奪った時間の合計（ミリ秒）。
+-- 1 時間ごとにするのは、日本時間の「今日」（UTC の 15 時から次の 15 時）を 24 個の束から出せるようにするため。
+-- 国と都市は、分からなければ ''。緯度経度は、その束で最初に分かった場所（分からなければ NULL）
+CREATE TABLE IF NOT EXISTS rollup_hours (
+  hour TEXT NOT NULL,
+  trap TEXT NOT NULL,
+  country TEXT NOT NULL,
+  city TEXT NOT NULL,
+  latitude REAL,
+  longitude REAL,
+  count INTEGER NOT NULL,
+  held_ms INTEGER NOT NULL,
+  PRIMARY KEY (hour, trap, country, city)
+) STRICT, WITHOUT ROWID;
+-- 送り元ごとの件数と、最初に来た時刻・最後に離れた時刻。国と回線の持ち主は、最初に分かったもの。
+-- 送り元は source_days と同じ sourceKey（IPv4 はそのまま、IPv6 は /64）で数える。
+-- /64 の中でアドレスを変え続けても、1 行にしかならない
+CREATE TABLE IF NOT EXISTS rollup_sources (
+  source_key TEXT NOT NULL PRIMARY KEY,
+  first_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  country TEXT,
+  as_org TEXT
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS rollup_sources_country ON rollup_sources (country);
+-- 試されたログイン（名前と合言葉）ごとの回数。ログインを試した記録だけ。
+-- 番付は回数の多い順に上から読むだけで済むよう、回数の並びの索引を持つ
+CREATE TABLE IF NOT EXISTS rollup_logins (
+  username TEXT NOT NULL,
+  password TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (username, password)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS rollup_logins_count ON rollup_logins (count DESC, username, password);
+-- 叩かれたページ（メソッドとページ）ごとの回数。HTTP の罠の記録だけ
+CREATE TABLE IF NOT EXISTS rollup_paths (
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (method, path)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS rollup_paths_count ON rollup_paths (count DESC, path, method);
+-- 行の数の上限（ROLLUP_ROW_LIMITS）に達した集計表に入れられなかった、新しい値の記録の件数。name は集計表の名前。
+-- 同じ表の中に「その他」の行を作らないのは、名前も合言葉も空のログインのように、どんな値も本物の記録と重なりうるため
+CREATE TABLE IF NOT EXISTS rollup_spill (
+  name TEXT NOT NULL PRIMARY KEY,
+  count INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 `;

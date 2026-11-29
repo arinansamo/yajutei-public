@@ -1,13 +1,16 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { serve } from "@hono/node-server";
+import { DEFAULT_DB_MAX_BYTES, parseExcludeSources } from "@yajutei/shared";
 import { createViewerApp } from "./app.ts";
-import { parseExcludeSources } from "./summary.ts";
+import { readDbUsage } from "./usage.ts";
 
 // 記録係がためている SQLite のファイル
 const dbPath = process.env.DB_PATH || "/data/attacks.sqlite";
-// 自分たちの試しの分など、数えない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
+// 自分たちの試しの分など、一覧に出さない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
 const excludeSources = parseExcludeSources(process.env.VIEWER_EXCLUDE_SOURCES);
+// 記録係に決めた DB の大きさの上限（バイト）。満杯メーターの分母にする。記録係と同じく、既定は 1 GiB
+const maxBytes = Number(process.env.DB_MAX_BYTES) || DEFAULT_DB_MAX_BYTES;
 
 // 記録係が書いている最中の WAL の DB を、読むだけの口で開く。
 // 記録係がまだ動いておらずファイルが無いうちは開かず、ページには「まだ来客なし」と出す。来たら次に開く
@@ -21,7 +24,11 @@ function openDb(): DatabaseSync | null {
   return db;
 }
 
-const app = createViewerApp({ openDb, excludeSources });
+const app = createViewerApp({
+  openDb,
+  excludeSources,
+  usage: () => readDbUsage(dbPath, maxBytes),
+});
 
 // 既定は手元だけで待ち受ける。送り元の IP アドレスが並ぶので、名簿は世界に開かない
 const hostname = process.env.HOST || "127.0.0.1";

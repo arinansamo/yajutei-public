@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { AttackRecordSchema } from "./index.ts";
+import { AttackRecordSchema, parseExcludeSources } from "./index.ts";
+
+describe("除ける送り元の指定", () => {
+  it("カンマで分け、空白と空の項目を捨て、記録と同じ書き方にそろえる", () => {
+    expect(parseExcludeSources(undefined)).toEqual([]);
+    expect(parseExcludeSources("")).toEqual([]);
+    expect(parseExcludeSources(" 192.0.2.1, ,::ffff:192.0.2.1,2001:DB8::1 ")).toEqual([
+      "192.0.2.1",
+      "2001:db8::1",
+    ]);
+  });
+
+  it("IP アドレスでないものがあれば止める", () => {
+    expect(() => parseExcludeSources("192.0.2.1,localhost")).toThrow(/localhost/);
+  });
+});
 
 const tarpit = {
   trap: "ssh-tarpit",

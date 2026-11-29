@@ -92,6 +92,9 @@ services:
       PER_SOURCE_DAILY_LIMIT: "10000"
       # 攻撃元の場所を割り出す住所録（GeoLite2）のフォルダ。ファイルが変わったら 10 分以内に読み直す
       GEOIP_DIR: /geoip
+      # 自分たちの試しの分など、集計表（画面に出す数字）に入れない送り元（カンマ区切りの IP）。
+      # 来客名簿と同じ VIEWER_EXCLUDE_SOURCES を渡す。記録そのものはためる
+      EXCLUDE_SOURCES: "${VIEWER_EXCLUDE_SOURCES:-}"
     volumes:
       # 記録の DB の実物は、Docker の外のサーバーのフォルダに置き、箱の中では /data として見せる。
       # 中の node（番号 1000）が書けるように、先に作っておく（サーバーでは server/setup.sh が作る）
@@ -122,8 +125,10 @@ services:
       <<: *build
       target: viewer
     environment:
-      # 自分たちの試しの分など、数えずに除ける送り元（カンマ区切りの IP）
+      # 自分たちの試しの分など、「新しい来客」の一覧に出さない送り元（カンマ区切りの IP）
       VIEWER_EXCLUDE_SOURCES: "${VIEWER_EXCLUDE_SOURCES:-}"
+      # 満杯メーターの上限。記録係の DB_MAX_BYTES と同じ値にする
+      DB_MAX_BYTES: "10737418240"
     volumes:
       # 記録係と同じ DB を、読み取り専用で借りる。ページが乗っ取られても、来客名簿を書き換えたり消したりできない。
       # SQLite は、WAL の DB の -wal と -shm がすでにあれば、読み取り専用の場所でも読める（記録係が開いているあいだはある）

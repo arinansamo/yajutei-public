@@ -8,6 +8,7 @@
 import { html, raw } from "hono/html";
 import type { Label } from "./label.ts";
 import { JST_OFFSET_MS, type Summary, type Visit } from "./summary.ts";
+import { type DbUsage, formatBytes, formatPercent, type UsageLevel, usageLevel } from "./usage.ts";
 
 /** html`...` で組み立てた HTML。埋め込んだ値はエスケープ済み。 */
 type Html = ReturnType<typeof html>;
@@ -29,6 +30,13 @@ const RANK_TEXT_MAX = 80;
 const TRAP_NAMES: Readonly<Record<string, string>> = {
   wordpress: "偽 WordPress",
   "ssh-tarpit": "SSH の時間稼ぎ",
+};
+
+/** 満杯メーターの段階ごとの、見た目の名前（CSS のクラス）と、見出しに添える言葉。 */
+const USAGE_LOOKS: Readonly<Record<UsageLevel, { className: string; note: string }>> = {
+  ok: { className: "usage-ok", note: "" },
+  warn: { className: "usage-warn", note: "（7 割を超えました）" },
+  full: { className: "usage-full", note: "（9 割を超えました。もうすぐ満杯）" },
 };
 
 /** 札ごとの見た目の名前（CSS のクラス）。 */
@@ -53,6 +61,15 @@ h2{margin:32px 0 12px;font-size:16px;color:var(--cyan);text-shadow:0 0 6px rgba(
 .card .k{color:var(--dim);font-size:12px}
 .card .num{display:block;font-size:30px;color:var(--green);text-shadow:0 0 10px rgba(57,255,136,.55);white-space:nowrap}
 .card.cyan .num{color:var(--cyan);text-shadow:0 0 10px rgba(61,224,255,.55)}
+.card .of{display:block;color:var(--dim);font-size:12px}
+.bar{display:block;height:6px;margin:6px 0 4px;background:var(--line);border-radius:3px;overflow:hidden}
+.bar span{display:block;height:100%;background:var(--green)}
+.card.usage-warn{border-color:var(--amber)}
+.card.usage-warn .num{color:var(--amber);text-shadow:0 0 10px rgba(255,200,87,.6)}
+.card.usage-warn .bar span{background:var(--amber)}
+.card.usage-full{border-color:var(--red)}
+.card.usage-full .num{color:var(--red);text-shadow:0 0 10px rgba(255,92,122,.7)}
+.card.usage-full .bar span{background:var(--red)}
 .wrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line)}
 th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
@@ -73,9 +90,10 @@ footer{margin-top:32px;color:var(--dim);font-size:12px}
  * 来客名簿のページを組み立てる。
  * @param summary DB から読んだ中身。DB や表がまだ無ければ null
  * @param now 今の時刻（最終更新として出す）
+ * @param usage DB の使い具合（満杯メーター）。DB のファイルがまだ無いか、測らないなら null
  * @returns HTML
  */
-export function renderPage(summary: Summary | null, now: Date): Html {
+export function renderPage(summary: Summary | null, now: Date, usage: DbUsage | null = null): Html {
   return html`<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -90,7 +108,7 @@ export function renderPage(summary: Summary | null, now: Date): Html {
 <main>
 <h1>野獣邸 来客名簿</h1>
 <p class="sub">罠に来た客の記帳。${REFRESH_SECONDS} 秒ごとにひとりでに読み直します</p>
-${summary === null || summary.total === 0 ? emptyBody(summary) : filledBody(summary)}
+${summary === null || summary.total === 0 ? emptyBody(summary, usage) : filledBody(summary, usage)}
 <footer>最終更新 <span class="mono">${formatJst(now.toISOString())}</span>（日本時間）</footer>
 </main>
 </body>
@@ -98,12 +116,18 @@ ${summary === null || summary.total === 0 ? emptyBody(summary) : filledBody(summ
 }
 
 /**
- * 来客がまだいないときの中身。上限を超えて数だけ数えた分があれば、それだけは出す。
+ * 来客がまだいないときの中身。上限を超えて数だけ数えた分と、満杯メーターは、あれば出す。
  * @param summary DB から読んだ中身。DB や表がまだ無ければ null
+ * @param usage DB の使い具合。測れなければ null
  */
-function emptyBody(summary: Summary | null): Html {
+function emptyBody(summary: Summary | null, usage: DbUsage | null): Html {
+  const overflow = summary?.overflowCounted ?? 0;
   return html`<div class="empty">まだ来客なし。アイスティーを冷やして待ちましょう</div>
-${summary !== null && summary.overflowCounted > 0 ? overflowCard(summary.overflowCounted) : ""}`;
+${
+  overflow > 0 || usage !== null
+    ? html`<div class="cards">${overflow > 0 ? overflowCard(overflow) : ""}${usage === null ? "" : usageCard(usage)}</div>`
+    : ""
+}`;
 }
 
 /**
@@ -111,21 +135,48 @@ ${summary !== null && summary.overflowCounted > 0 ? overflowCard(summary.overflo
  * @param count 件数
  */
 function overflowCard(count: number): Html {
-  return html`<div class="cards"><div class="card cyan"><span class="k">上限を超えて数だけ数えた分（やりますねぇ）</span><span class="num">${formatCount(count)}</span></div></div>`;
+  return html`<div class="card cyan"><span class="k">上限を超えて数だけ数えた分（やりますねぇ）</span><span class="num">${formatCount(count)}</span></div>`;
+}
+
+/**
+ * 満杯メーターの札。使っている割合と、使っている大きさ・上限を出す。
+ * 7 割を超えたら黄色、9 割を超えたら赤にし、見出しにもそう添える。
+ * @param usage DB の使い具合
+ */
+function usageCard(usage: DbUsage): Html {
+  const look = USAGE_LOOKS[usageLevel(usage)];
+  const percent = formatPercent(usage);
+  // 棒の長さは 100% で止める（WAL の一時ファイルの分で、上限を少し超えて見えることがある）
+  const width = Math.min(100, Math.max(0, (usage.usedBytes / usage.maxBytes) * 100)).toFixed(1);
+  return html`<div class="card ${look.className}"><span class="k">記録の置き場${look.note}</span><span class="num">${percent}</span><span class="bar"><span style="width:${width}%"></span></span><span class="of">${formatBytes(usage.usedBytes)} / ${formatBytes(usage.maxBytes)}</span></div>`;
+}
+
+/**
+ * 集計表が行の数の上限に達して、新しい値として入れられなかった分があるときの断り書き。無ければ何も出さない。
+ * @param count 入れられなかった記録の件数
+ * @param table 上限に達した表の見せ名
+ * @param missing その分が入っていない数字の見せ名
+ */
+function spillNote(count: number, table: string, missing: string): Html | string {
+  if (count === 0) return "";
+  return html`<p class="sub spill">その他（上限を超えた分）: ${formatCount(count)} 件。${table}が上限の行数に達したあとに来た新しい値は、${missing}に入っていません</p>`;
 }
 
 /**
  * 来客がいるときの中身。大きな数字・罠ごとの内訳・番付・新しい来客の一覧。
  * @param summary DB から読んだ中身
+ * @param usage DB の使い具合。測れなければ null
  */
-function filledBody(summary: Summary): Html {
+function filledBody(summary: Summary, usage: DbUsage | null): Html {
   return html`<div class="cards">
 <div class="card"><span class="k">これまでの来客</span><span class="num">${formatCount(summary.total)}</span></div>
 <div class="card"><span class="k">今日の来客（日本時間）</span><span class="num">${formatCount(summary.today)}</span></div>
 <div class="card"><span class="k">送り元の数</span><span class="num">${formatCount(summary.sources)}</span></div>
 <div class="card"><span class="k">奪った時間（迫真）</span><span class="num">${formatHeldTotal(summary.heldMs)}</span></div>
-<div class="card cyan"><span class="k">上限を超えて数だけ数えた分（やりますねぇ）</span><span class="num">${formatCount(summary.overflowCounted)}</span></div>
+${overflowCard(summary.overflowCounted)}
+${usage === null ? "" : usageCard(usage)}
 </div>
+${spillNote(summary.spilled.sources, "送り元の表", "送り元の数")}
 
 <h2>罠ごとの内訳</h2>
 <div class="wrap"><table>
@@ -163,6 +214,7 @@ ${
       )}</tbody>
 </table></div>`
 }
+${spillNote(summary.spilled.logins, "ログインの表", "番付")}
 </section>
 <section>
 <h2>よく叩かれたページの番付</h2>
@@ -177,6 +229,7 @@ ${
       )}</tbody>
 </table></div>`
 }
+${spillNote(summary.spilled.paths, "ページの表", "番付")}
 </section>
 </div>
 

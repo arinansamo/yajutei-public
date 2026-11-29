@@ -1,14 +1,19 @@
 /**
  * 記録係の SQLite を読んで、来客名簿のページに出す数字・番付・一覧をまとめる。読むだけで、書き換えない。
+ *
+ * 数字と番付は、記録係が記録をためるたびに足している、消さない集計表（rollup_ で始まる表）から読む。
+ * 古い生の記録を DB から消しても数字は減らず、記録が何百万件に増えても、開くたびに全部を数え直さずに済む。
+ * 自分たちの試しの分は、記録係が集計表に入れていない（記録係の EXCLUDE_SOURCES）。
+ * 「新しい来客」の一覧だけは生の記録（attacks）の新しい分を読むので、そこではここでも除ける送り元を外す。
  */
 import type { DatabaseSync } from "node:sqlite";
-import { IpAddressSchema, sourceKey } from "@yajutei/shared";
+import { sourceKey } from "@yajutei/shared";
 import { type Label, labelOf } from "./label.ts";
 
 /** 番付に載せる数。 */
 export const RANKING_SIZE = 20;
 /** 新しい来客の一覧に載せる数。 */
-export const RECENT_SIZE = 50;
+export const RECENT_SIZE = 100;
 
 /** 罠ごとの内訳。 */
 export type TrapSummary = {
@@ -62,7 +67,7 @@ export type Summary = {
   total: number;
   /** 今日（日本時間）の件数 */
   today: number;
-  /** 来た送り元（IP アドレス）の数 */
+  /** 来た送り元の数。IPv4 はアドレスごと、IPv6 は /64 ごとに 1 つと数える（記録係の sourceKey） */
   sources: number;
   /** 奪った時間の合計（ミリ秒） */
   heldMs: number;
@@ -76,6 +81,11 @@ export type Summary = {
   paths: PathRank[];
   /** 来た国の番付（国の分かる記録だけ） */
   countries: CountryRank[];
+  /**
+   * 集計表が行の数の上限に達したので、新しい値として入れられなかった記録の件数。
+   * sources は送り元の数に、logins と paths は番付に入っていない分
+   */
+  spilled: { sources: number; logins: number; paths: number };
   /** 新しい来客の一覧（新しい順） */
   recent: Visit[];
 };
@@ -84,7 +94,10 @@ export type Summary = {
 export type SummaryOptions = {
   /** 今の時刻。「今日」の境目を決める */
   now: Date;
-  /** 数えない送り元の IP アドレス（parseExcludeSources で書き方をそろえたもの） */
+  /**
+   * 一覧に出さない送り元の IP アドレス（parseExcludeSources で書き方をそろえたもの）。
+   * 「新しい来客」の一覧と、上限を超えて数だけ数えた件数から外す。ほかの数字は、記録係が集計表に入れる前に外している
+   */
   excludeSources: readonly string[];
 };
 
@@ -92,7 +105,7 @@ export type SummaryOptions = {
 export const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 1 件ごとの、捕まえていた長さ（ミリ秒、整数）を出す SQL の式。ミリ秒にそろえてから足すので、合計に端数の誤差がたまらない。 */
+/** 1 件ごとの、捕まえていた長さ（ミリ秒、整数）を出す SQL の式。記録係が集計表に足すときと同じ丸め方にする。 */
 const HELD_MS = "CAST(round((julianday(ended_at) - julianday(started_at)) * 86400000) AS INTEGER)";
 /** 除ける送り元を外す条件。? には除ける IP アドレスの JSON の配列を渡す。 */
 const NOT_EXCLUDED = "source_ip NOT IN (SELECT value FROM json_each(?))";
@@ -117,24 +130,20 @@ export function readSummary(
   try {
     const totals = db
       .prepare(
-        `SELECT count(*) AS total, count(DISTINCT source_ip) AS sources,
-          coalesce(sum(${HELD_MS}), 0) AS held_ms
-        FROM attacks WHERE ${NOT_EXCLUDED}`,
+        "SELECT coalesce(sum(count), 0) AS total, coalesce(sum(held_ms), 0) AS held_ms FROM rollup_hours",
       )
-      .get(excluded) as { total: number; sources: number; held_ms: number };
+      .get() as { total: number; held_ms: number };
+    const sources = db.prepare("SELECT count(*) AS n FROM rollup_sources").get() as { n: number };
+    // 日本時間の 0 時は UTC の 15 時ちょうどなので、今日は 1 時間ごとの束のちょうど 24 個ぶんになる
     const today = db
-      .prepare(
-        `SELECT count(*) AS n FROM attacks
-        WHERE started_at >= ? AND started_at < ? AND ${NOT_EXCLUDED}`,
-      )
-      .get(start, end, excluded) as { n: number };
+      .prepare("SELECT coalesce(sum(count), 0) AS n FROM rollup_hours WHERE hour >= ? AND hour < ?")
+      .get(start.slice(0, 13), end.slice(0, 13)) as { n: number };
     const byTrap = db
       .prepare(
-        `SELECT trap, count(*) AS count, coalesce(sum(${HELD_MS}), 0) AS held_ms
-        FROM attacks WHERE ${NOT_EXCLUDED}
-        GROUP BY trap ORDER BY count DESC, trap`,
+        `SELECT trap, sum(count) AS n, sum(held_ms) AS held_ms FROM rollup_hours
+        GROUP BY trap ORDER BY n DESC, trap`,
       )
-      .all(excluded) as { trap: string; count: number; held_ms: number }[];
+      .all() as { trap: string; n: number; held_ms: number }[];
     const overflow = db
       .prepare(
         `SELECT coalesce(sum(counted), 0) AS n FROM source_days
@@ -143,27 +152,34 @@ export function readSummary(
       .get(excludedKeys) as { n: number };
     const logins = db
       .prepare(
-        `SELECT json_extract(detail, '$.login.username') AS username,
-          json_extract(detail, '$.login.password') AS password, count(*) AS count
-        FROM attacks WHERE json_type(detail, '$.login') = 'object' AND ${NOT_EXCLUDED}
-        GROUP BY username, password ORDER BY count DESC, username, password LIMIT ${RANKING_SIZE}`,
+        `SELECT username, password, count FROM rollup_logins
+        ORDER BY count DESC, username, password LIMIT ${RANKING_SIZE}`,
       )
-      .all(excluded) as { username: unknown; password: unknown; count: number }[];
+      .all() as LoginRank[];
     const paths = db
       .prepare(
-        `SELECT json_extract(detail, '$.method') AS method,
-          json_extract(detail, '$.path') AS path, count(*) AS count
-        FROM attacks WHERE json_type(detail, '$.path') = 'text' AND ${NOT_EXCLUDED}
-        GROUP BY method, path ORDER BY count DESC, path, method LIMIT ${RANKING_SIZE}`,
+        `SELECT method, path, count FROM rollup_paths
+        ORDER BY count DESC, path, method LIMIT ${RANKING_SIZE}`,
       )
-      .all(excluded) as { method: unknown; path: unknown; count: number }[];
+      .all() as PathRank[];
+    // 件数は 1 時間ごとの束から、送り元の数は送り元ごとの表（送り元の国は、最初に分かった国）から数える
     const countries = db
       .prepare(
-        `SELECT country, count(*) AS count, count(DISTINCT source_ip) AS sources
-        FROM attacks WHERE country IS NOT NULL AND ${NOT_EXCLUDED}
-        GROUP BY country ORDER BY count DESC, country LIMIT ${RANKING_SIZE}`,
+        `SELECT country, hours.n AS count, coalesce(per_source.n, 0) AS sources
+        FROM (SELECT country, sum(count) AS n FROM rollup_hours WHERE country != '' GROUP BY country) AS hours
+        LEFT JOIN (SELECT country, count(*) AS n FROM rollup_sources WHERE country IS NOT NULL GROUP BY country) AS per_source
+          USING (country)
+        ORDER BY count DESC, country LIMIT ${RANKING_SIZE}`,
       )
-      .all(excluded) as { country: string; count: number; sources: number }[];
+      .all() as CountryRank[];
+    const spill = new Map(
+      (
+        db.prepare("SELECT name, count FROM rollup_spill").all() as {
+          name: string;
+          count: number;
+        }[]
+      ).map((row) => [row.name, row.count]),
+    );
     const recent = db
       .prepare(
         `SELECT started_at, trap, source_ip, country, as_org, ${HELD_MS} AS held_ms,
@@ -191,20 +207,21 @@ export function readSummary(
     return {
       total: totals.total,
       today: today.n,
-      sources: totals.sources,
+      sources: sources.n,
       heldMs: totals.held_ms,
-      byTrap: byTrap.map((row) => ({ trap: row.trap, count: row.count, heldMs: row.held_ms })),
+      byTrap: byTrap.map((row) => ({ trap: row.trap, count: row.n, heldMs: row.held_ms })),
       overflowCounted: overflow.n,
       logins: logins.map((row) => ({
-        username: textOf(row.username) ?? "",
-        password: textOf(row.password) ?? "",
+        username: row.username,
+        password: row.password,
         count: row.count,
       })),
-      paths: paths.map((row) => ({
-        method: textOf(row.method) ?? "",
-        path: textOf(row.path) ?? "",
-        count: row.count,
-      })),
+      paths: paths.map((row) => ({ method: row.method, path: row.path, count: row.count })),
+      spilled: {
+        sources: spill.get("rollup_sources") ?? 0,
+        logins: spill.get("rollup_logins") ?? 0,
+        paths: spill.get("rollup_paths") ?? 0,
+      },
       countries: countries.map((row) => ({
         country: row.country,
         count: row.count,
@@ -229,7 +246,7 @@ export function readSummary(
     };
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
-    // 記録係がまだ一度も動いておらず、表が無いときは「まだ来客なし」にする
+    // 記録係がまだ一度も動いておらず表が無いとき、前からある DB に記録係がまだ集計表を作っていないときは「まだ来客なし」にする
     if (error instanceof Error && /no such table/.test(error.message)) return null;
     throw error;
   }
@@ -256,25 +273,4 @@ export function jstDayRange(now: Date): { start: string; end: string } {
     start: new Date(startMs).toISOString(),
     end: new Date(startMs + DAY_MS).toISOString(),
   };
-}
-
-/**
- * 除ける送り元の指定（カンマ区切りの IP アドレス）を読み、記録と同じ書き方にそろえる。
- * 書き間違いがあると自分たちの試しの分が数えられてしまうので、読めないものがあれば止める。
- * @param value 環境変数 VIEWER_EXCLUDE_SOURCES の中身。無ければ undefined
- * @returns そろえた IP アドレスの一覧
- * @throws IP アドレスとして読めないものがあったとき
- */
-export function parseExcludeSources(value: string | undefined): string[] {
-  if (value === undefined) return [];
-  const result: string[] = [];
-  for (const item of value.split(",")) {
-    const trimmed = item.trim();
-    if (trimmed === "") continue;
-    const parsed = IpAddressSchema.safeParse(trimmed);
-    if (!parsed.success)
-      throw new Error(`除ける送り元に、IP アドレスでないものがあります: ${trimmed}`);
-    result.push(parsed.data);
-  }
-  return [...new Set(result)];
 }

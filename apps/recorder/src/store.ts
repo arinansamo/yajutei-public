@@ -1,7 +1,17 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ATTACK_ADDED_COLUMNS, type AttackRecord, DB_SCHEMA_SQL, sourceKey } from "@yajutei/shared";
+import {
+  ATTACK_ADDED_COLUMNS,
+  type AttackRecord,
+  backfillRollups,
+  createRollupWriter,
+  DB_SCHEMA_SQL,
+  DEFAULT_DB_MAX_BYTES,
+  ROLLUP_TABLES,
+  type RollupOptions,
+  sourceKey,
+} from "@yajutei/shared";
 import { type Geo, NO_GEO } from "./geo.ts";
 
 /** 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限を超えたので件数だけ数えた。 */
@@ -32,6 +42,15 @@ export type StoreOptions = {
   maxBytes?: number;
   /** 同じ送り元の記録を、1 日（UTC）に中身ごとためる件数の上限。超えた分は件数だけ数える */
   perSourceDailyLimit?: number;
+  /**
+   * 集計表（rollup_ で始まる表）に入れない送り元（parseExcludeSources でそろえた IP アドレス）。自分たちの試しの分など。
+   * 記録そのものは、ほかの送り元と同じくためる。あとでこの指定を変えても、それまでの集計は変わらない
+   */
+  excludeSources?: readonly string[];
+  /** 送り元・ログイン・ページの集計表の、行の数の上限。既定は ROLLUP_ROW_LIMITS。テストで小さくする */
+  rollupRowLimits?: RollupOptions["rowLimits"];
+  /** 気をつけてほしいことを知らせる口。既定は console.warn */
+  warn?: (message: string) => void;
 };
 
 /** WAL の一時ファイル（-wal）を、チェックポイントのあとに切り詰める大きさ。 */
@@ -43,13 +62,22 @@ const WAL_SIZE_LIMIT = 64 * 1024 * 1024;
  * 1 つの送り元が大量に叩いて DB を埋め、ほかの攻撃が記録に残らなくなるのを防ぐため、
  * 送り元（sourceKey。IPv6 は /64）と日ごとに件数を数え、上限までだけ中身をためる。
  * 件数は source_days の表に残るので、上限を超えた分も「誰が何回来たか」は分かる。
+ *
+ * 中身ごとためた記録は、同じまとまりの中で、消さない集計表にも足す（除ける送り元の分は足さない）。
+ * 前からある DB に集計表が無ければ、開くときに作り、今ある記録から一度だけ数え直して入れる。
  * @param file SQLite のファイルの場所。":memory:" ならメモリの上だけに置く
- * @param options 大きさの上限と、送り元ごとの 1 日の上限
+ * @param options 大きさの上限・送り元ごとの 1 日の上限・集計表に入れない送り元など
  * @returns 記録をためる口
  */
 export function openStore(
   file: string,
-  { maxBytes = 1024 ** 3, perSourceDailyLimit = 10_000 }: StoreOptions = {},
+  {
+    maxBytes = DEFAULT_DB_MAX_BYTES,
+    perSourceDailyLimit = 10_000,
+    excludeSources = [],
+    rollupRowLimits,
+    warn = console.warn,
+  }: StoreOptions = {},
 ): Store {
   if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
@@ -61,14 +89,47 @@ export function openStore(
     PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT};
     PRAGMA max_page_count = ${Math.max(1, Math.floor(maxBytes / pageSize))};
   `);
-  db.exec(DB_SCHEMA_SQL);
-  // 前からある DB には、あとから足した列が無いので足す（前の記録の分は NULL のまま）
-  const columns = new Set(
-    (db.prepare("PRAGMA table_info(attacks)").all() as { name: string }[]).map((c) => c.name),
-  );
-  for (const [name, type] of ATTACK_ADDED_COLUMNS) {
-    if (!columns.has(name)) db.exec(`ALTER TABLE attacks ADD COLUMN ${name} ${type}`);
+  // 表を作る・列を足す・集計表を数え直すまでを、ひとまとまりにする。
+  // 数え直しの途中で止まっても集計表ごと無かったことになるので、次に開いたときに一から数え直せる（二重には数えない）
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = new Set(
+      (
+        db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as {
+          name: string;
+        }[]
+      ).map((row) => row.name),
+    );
+    db.exec(DB_SCHEMA_SQL);
+    // 前からある DB には、あとから足した列が無いので足す（前の記録の分は NULL のまま）
+    const columns = new Set(
+      (db.prepare("PRAGMA table_info(attacks)").all() as { name: string }[]).map((c) => c.name),
+    );
+    for (const [name, type] of ATTACK_ADDED_COLUMNS) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE attacks ADD COLUMN ${name} ${type}`);
+    }
+    // 今作った集計表にだけ、今ある記録を数え直して入れる。
+    // 前からあった集計表は数え直さない（古い生の記録を消したあとだと、数え直すと数字が減ってしまう）
+    const missing = ROLLUP_TABLES.filter((table) => !existing.has(table));
+    if (missing.length > 0) {
+      const { skipped, firstSkippedId } = backfillRollups(db, {
+        excludeSources,
+        tables: missing,
+        rowLimits: rollupRowLimits,
+      });
+      if (skipped > 0) {
+        warn(
+          `集計表の数え直しで、中身（detail）が読めない記録を ${skipped} 件飛ばしました（いちばん古いものは id ${firstSkippedId}）`,
+        );
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    db.close();
+    throw error;
   }
+  const rollups = createRollupWriter(db, { excludeSources, rowLimits: rollupRowLimits });
 
   const insertAttack = db.prepare(`
     INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail,
@@ -94,7 +155,7 @@ export function openStore(
       const key = sourceKey(sourceIp);
       // 日は記録の始まりの時刻（UTC の ISO 8601）の日付
       const day = startedAt.slice(0, 10);
-      // 件数を確かめてから書くまでを、ひとまとまりにする（途中で失敗したら、どちらも書かない）
+      // 件数を確かめてから、記録と集計表に書くまでを、ひとまとまりにする（途中で失敗したら、どれも書かない）
       db.exec("BEGIN IMMEDIATE");
       try {
         const row = getDay.get(key, day) as { stored: number } | undefined;
@@ -116,6 +177,18 @@ export function openStore(
             geo.asOrg,
           );
           addToDay.run(key, day, 1, 0, endedAt);
+          rollups.add({
+            trap,
+            startedAt,
+            endedAt,
+            sourceIp,
+            country: geo.country,
+            city: geo.city,
+            latitude: geo.latitude,
+            longitude: geo.longitude,
+            asOrg: geo.asOrg,
+            detail,
+          });
         } else {
           addToDay.run(key, day, 0, 1, endedAt);
         }
