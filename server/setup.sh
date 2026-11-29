@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Oracle Cloud の Ubuntu 24.04 のサーバーを、罠を動かせる形に整える。何度流しても同じ形になる。
+# サーバーの中で、root で流す:
+#   sudo bash setup.sh
+# 手元の PC からなら:
+#   ssh ubuntu@<サーバー> 'sudo bash -s' < server/setup.sh
+#
+# サーバーを新しく立てるときの流れ:
+#   1. Oracle のコンソールでサーバーを作る。この時点では SSH（22 番）だけが世界に開いている
+#   2. 公開 IP の 22 番で入り、このスクリプトを流す（Tailscale も入る）
+#   3. サーバーで `sudo tailscale up --hostname=<名前>` を打ち、出た URL を開いて自分の Tailscale の網に入れる
+#   4. Tailscale の住所で SSH に入れることを確かめてから、Oracle のファイアウォール
+#      （VCN → Security → Default Security List → Security rules）で 22 番の決まりを外す。
+#      以後、本物の SSH は Tailscale の中からだけ
+#   5. 同じ画面で 80 番（罠の入口）を世界に開き、server/deploy.sh で罠を立ち上げる
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "root で流してください（sudo bash setup.sh）" >&2
+  exit 1
+fi
+
+# ---- スワップ ----
+# メモリ 1 GB の小さいサーバーでも、イメージの組み立て（依存を入れる）で詰まらないように、ディスクに 2 GB の仮のメモリを置く。
+# 大きいサーバーでも、あって困らない
+if [ ! -f /swapfile ]; then
+  fallocate -l 2G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+fi
+swapon --show=NAME --noheadings | grep -qx /swapfile || swapon /swapfile
+grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+# メモリが足りなくなるまでは、なるべくスワップを使わない
+echo 'vm.swappiness = 10' > /etc/sysctl.d/90-yajutei-swap.conf
+sysctl --quiet --system
+
+# ---- 使わないものを止める ----
+# rpcbind（111 番）は NFS 用。使わないので止める（外からは Oracle のファイアウォールで届かないが、念のため）
+systemctl disable --now rpcbind.service rpcbind.socket 2>/dev/null || true
+
+# ---- Docker ----
+# Ubuntu の docker.io ではなく、Docker の公式の配布元から入れる（compose の新しい版が入るように）
+if ! command -v docker >/dev/null; then
+  apt-get update
+  apt-get install -y ca-certificates curl
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  . /etc/os-release
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+fi
+
+# コンテナのログは、1 つあたり 10 MB × 3 本までにして、攻撃が多くてもディスクを埋めないようにする。
+# 中身が変わったときだけ書き換えて Docker を再起動する（流し直すたびに罠を止めて、記録を取りこぼさないように）
+mkdir -p /etc/docker
+DAEMON_JSON='{
+  "log-driver": "local",
+  "log-opts": { "max-size": "10m", "max-file": "3" }
+}'
+if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
+  printf '%s\n' "$DAEMON_JSON" > /etc/docker/daemon.json
+  systemctl restart docker
+fi
+systemctl enable --now docker
+
+# ubuntu ユーザーが sudo なしで docker を使えるようにする（次にログインし直したときから効く）。
+# docker のグループは実質 root と同じ力を持つ。ただ、Oracle の Ubuntu の ubuntu ユーザーは最初から
+# 合言葉なしで sudo できるので、ここで新しく増える力は無い。入り口の SSH は Tailscale の中だけに閉じる
+usermod -aG docker ubuntu
+
+# ---- 入口（edge）の外向きを、ホストのファイアウォールで閉じる ----
+# docker/compose.yaml の internet ネットワーク（ホスト側の差し口 yajutei-inet）から外へ向かう
+# 新しい通信を落とす。世界から edge へ来た通信への返事は「新しい通信」ではないので通る。
+# 罠が乗っ取られて edge から外を叩こうとしても、ここで止まる。
+# Docker が自分で作る規則の前に入る DOCKER-USER の鎖に足し、起動のたびに Docker のあとで入れ直す
+cat > /usr/local/sbin/yajutei-egress-firewall <<'SH'
+#!/bin/sh
+# yajutei の入口（edge）のコンテナから外へ向かう新しい通信を落とす（server/setup.sh が置いたもの）
+set -eu
+iptables -N DOCKER-USER 2>/dev/null || true
+iptables -C DOCKER-USER -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
+  iptables -I DOCKER-USER -i yajutei-inet ! -o yajutei-inet -m conntrack --ctstate NEW -j DROP
+SH
+chmod 755 /usr/local/sbin/yajutei-egress-firewall
+cat > /etc/systemd/system/yajutei-egress-firewall.service <<'UNIT'
+[Unit]
+Description=yajutei: block new outbound connections from the edge container
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/yajutei-egress-firewall
+
+[Install]
+WantedBy=multi-user.target docker.service
+UNIT
+systemctl daemon-reload
+systemctl enable yajutei-egress-firewall.service
+systemctl restart yajutei-egress-firewall.service
+
+# ---- Tailscale ----
+# 本物の SSH を Tailscale の中だけに閉じ込めるために入れる。Docker と同じく、公式の配布元を登録して apt で入れる。
+# 網に入れる（tailscale up）のは、自分のアカウントでの承認が要るので、このスクリプトではしない
+if ! command -v tailscale >/dev/null; then
+  . /etc/os-release
+  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME}.noarmor.gpg" \
+    -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME}.tailscale-keyring.list" \
+    -o /etc/apt/sources.list.d/tailscale.list
+  apt-get update
+  apt-get install -y tailscale
+fi
+
+echo "整いました: $(docker --version) / $(docker compose version)"
+free -m

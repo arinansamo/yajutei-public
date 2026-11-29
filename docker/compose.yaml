@@ -93,10 +93,12 @@ networks:
   # edge が世界から受けるためのネットワーク。
   # 送り元の書き換え（マスカレード）を切って、edge から外へ出る通信は返事が戻らないようにする。
   # 世界から受けて返す通信は、ポートの公開の仕組みで戻るので困らない。
-  # サーバーでは、ホストのファイアウォールでも edge の外向きを閉じる
+  # サーバーでは、ホストのファイアウォールでも edge の外向きを閉じる（server/setup.sh）。
+  # そのファイアウォールが目印にできるよう、ホスト側の差し口の名前を yajutei-inet に決めておく
   internet:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.name: yajutei-inet
   # edge と罠のあいだ
   front:
     internal: true
