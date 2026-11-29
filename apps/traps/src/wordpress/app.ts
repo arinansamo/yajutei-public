@@ -12,6 +12,7 @@ import {
   parsePaged,
   postsPage,
   savedPage,
+  uploadedPage,
   usersPage,
 } from "./admin.ts";
 import { captchaBlock, captchaFailure, nextStage, parseStage } from "./captcha.ts";
@@ -179,7 +180,9 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
     }),
   );
 
-  app.get("/", (c) => c.html(homePage()));
+  app.get("/", (c) =>
+    c.html(homePage({ commentPending: c.req.query("unapproved") !== undefined })),
+  );
   app.get("/readme.html", (c) => c.html(readmePage()));
   app.get("/robots.txt", (c) => c.text(ROBOTS_TXT));
   // ボットがよく漁る設定ファイル。偽の鍵として、ログインしたふりの合言葉をわざと漏らす
@@ -254,8 +257,16 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
       );
     }
     await adminDelay();
+    // プラグインやテーマのアップロードは、ファイルを受け取らずに承ったふりだけをする
+    const action = c.req.query("action");
+    if (action === "upload-plugin" || action === "upload-theme") return c.html(uploadedPage());
     return c.html(savedPage());
   });
+
+  // コメントの投稿。本物と同じく 302 で投稿へ送り、送った先で丁寧にお礼を出す（何も保存しない）
+  app.post("/wp-comments-post.php", (c) =>
+    c.redirect("/?p=1&unapproved=810&moderation-hash=1919810#comment-810", 302),
+  );
 
   // 管理画面は、ログインしていないのでログイン画面へ送る
   app.get("/wp-admin", (c) => c.redirect("/wp-login.php?redirect_to=%2Fwp-admin%2F&reauth=1", 302));

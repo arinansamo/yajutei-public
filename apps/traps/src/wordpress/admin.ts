@@ -128,7 +128,7 @@ ${pagination("/wp-admin/users.php", paged)}`,
 export function otherAdminPage(): string {
   return layout(
     "準備中",
-    `<h1>このページは準備中です</h1><p>ただいま屋上で作業中です。しばらくお待ちください（待つとは言ってない）。</p><p><a href="/wp-admin/">ダッシュボードへ戻る</a></p>`,
+    `<h1>このページは準備中でございます</h1><p>ただいま屋上で作業しております。しばらくお待ちくださいませ（お待たせするとは申しておりません）。</p><p><a href="/wp-admin/">ダッシュボードへお戻りください</a></p>`,
   );
 }
 
@@ -136,7 +136,7 @@ export function otherAdminPage(): string {
 export function savedPage(): string {
   return layout(
     "設定",
-    `<div class="notice-success"><p>設定を保存しました。（保存するとは言ってない）</p></div><p><a href="/wp-admin/">ダッシュボードへ戻る</a></p>`,
+    `<div class="notice-success"><p>設定を保存いたしました。（保存するとは申しておりません）</p></div><p><a href="/wp-admin/">ダッシュボードへお戻りください</a></p>`,
   );
 }
 
@@ -149,4 +149,12 @@ export function parsePaged(value: string | undefined): number {
   // 数字だけの値に限り、大きすぎる番号は上限で止める（会員の番号が生成器の範囲を超えないように）
   if (value === undefined || !/^\d{1,9}$/.test(value)) return 1;
   return Math.min(Math.max(1, Number(value)), 100_000_000);
+}
+
+/** プラグインやテーマのアップロードのあと。ファイルは受け取らず、うまくいったふりだけをする。 */
+export function uploadedPage(): string {
+  return layout(
+    "プラグインのインストール",
+    `<h1>プラグインのインストール</h1><div class="notice-success"><p>アップロードいただいたファイルを、確かに承りました。屋上でじっくり焼いてから有効化いたします（有効化するとは申しておりません）。</p></div><p><a href="/wp-admin/plugins.php">プラグインの一覧へお戻りください</a></p>`,
+  );
 }
