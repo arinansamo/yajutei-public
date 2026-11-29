@@ -1,7 +1,10 @@
+import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
+import { readProxySource } from "./proxy-protocol.ts";
 import { sourceFromProxyHeaders } from "./proxy-source.ts";
 import { createRecorderClient } from "./recorder-client.ts";
+import { createSshTarpit, sourceFromSocket } from "./ssh-tarpit/tarpit.ts";
 import { createWordpressTrap } from "./wordpress/app.ts";
 
 const recorderUrl = process.env.RECORDER_URL || "http://127.0.0.1:3000/records";
@@ -14,17 +17,21 @@ setInterval(() => {
   dropped = 0;
 }, 60_000).unref();
 const report = createRecorderClient(recorderUrl, {
+  // 止めるときは、SSH の時間稼ぎ（最大 512 本）と漏れた名簿（最大 200 本）の記録が一度に出る。それを捨てない数にする
+  maxInFlight: 1000,
   onDrop: (reason) => {
     dropped++;
     lastReason = reason;
   },
 });
 
-// BEHIND_PROXY=1 のときは、前に置いた nginx が付けるヘッダーから攻撃元を読む（Docker Compose で動かすとき）。
-// 罠を直接世界に開くときは付けない。付けると、攻撃者がヘッダーで攻撃元を偽れる
+// BEHIND_PROXY=1 のときは、前に置いた nginx が付けるもの（偽 WordPress ではヘッダー、SSH の時間稼ぎでは
+// PROXY protocol の 1 行目）から攻撃元を読む（Docker Compose で動かすとき）。
+// 罠を直接世界に開くときは付けない。付けると、攻撃者が攻撃元を偽れる
 const behindProxy = process.env.BEHIND_PROXY === "1";
 
-// 止める合図を受けたら、流している名簿を流し終えさせ、その記録を送り終えるのを待ってから終わる
+// 止める合図を受けたら、流している名簿を流し終えさせ、SSH の時間稼ぎで待たせている相手をすべて切り、
+// その記録を送り終えるのを待ってから終わる
 const stop = new AbortController();
 
 const app = createWordpressTrap({
@@ -46,7 +53,22 @@ const server = serve({ fetch: app.fetch, hostname, port }, (info) => {
   console.log(`偽 WordPress の罠が ${info.address}:${info.port} で待ち受けています`);
 });
 
-/** 流している名簿が止まり、記録を送り終えるまで待つ長さ（名簿の 1 行ごとの待ち時間と、送るのを諦める長さより長く）。 */
+// SSH の時間稼ぎは、偽 WordPress と同じ待ち受け先の、別の番号で待ち受ける
+const tarpit = createSshTarpit({
+  stopSignal: stop.signal,
+  report,
+  source: behindProxy ? (socket) => readProxySource(socket) : sourceFromSocket,
+});
+const tarpitPort = Number(process.env.TARPIT_PORT) || 2222;
+tarpit.listen(tarpitPort, hostname, () => {
+  const info = tarpit.address() as AddressInfo;
+  console.log(`SSH の時間稼ぎが ${info.address}:${info.port} で待ち受けています`);
+});
+
+/**
+ * 流している名簿が止まり、記録を送り終えるまで待つ長さ（名簿の 1 行ごとの待ち時間と、送るのを諦める長さより長く）。
+ * SSH の時間稼ぎは、止める合図で自分から待ち受けを閉じ、つないでいる相手をすぐに切る。
+ */
 const STOP_GRACE_MS = 5000;
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
