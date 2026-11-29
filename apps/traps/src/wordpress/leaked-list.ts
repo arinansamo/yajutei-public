@@ -70,6 +70,7 @@ export function leakedListHead(format: "csv" | "sql"): string {
 --
 -- Host: localhost    Database: wordpress
 -- ------------------------------------------------------
+-- 野獣邸 会員名簿（持ち出し厳禁。持ち出すとは言ってない）
 -- Server version\t5.7.33-0ubuntu0.18.04.1
 
 --

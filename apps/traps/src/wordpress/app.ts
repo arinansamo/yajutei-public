@@ -212,11 +212,22 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
 
   app.get("/wp-json", (c) => c.redirect("/wp-json/", 301));
   app.get("/wp-json/", (c) =>
-    c.json({ name: SITE_NAME, description: "", url: "", namespaces: ["oembed/1.0", "wp/v2"] }),
+    c.json({
+      name: SITE_NAME,
+      description: "24歳、学生です。屋上あります。",
+      url: "",
+      namespaces: ["oembed/1.0", "wp/v2"],
+    }),
   );
   app.get("/wp-json/wp/v2/users", (c) =>
     c.json([
-      { id: 1, name: "admin", slug: "admin", description: "", link: "/author/admin/" },
+      {
+        id: 1,
+        name: "admin",
+        slug: "admin",
+        description: "管理人（迫真）",
+        link: "/author/admin/",
+      },
       {
         id: 2,
         name: "田所",
@@ -224,10 +235,22 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
         description: "24歳、学生です",
         link: "/author/tadokoro/",
       },
-      { id: 3, name: "淫夢くん", slug: "inmukun", description: "", link: "/author/inmukun/" },
-      { id: 4, name: "MUR", slug: "mur", description: "", link: "/author/mur/" },
-      { id: 5, name: "KMR", slug: "kmr", description: "", link: "/author/kmr/" },
-      { id: 6, name: "遠野", slug: "tono", description: "", link: "/author/tono/" },
+      {
+        id: 3,
+        name: "淫夢くん",
+        slug: "inmukun",
+        description: "ガッツポーズが得意です",
+        link: "/author/inmukun/",
+      },
+      {
+        id: 4,
+        name: "MUR",
+        slug: "mur",
+        description: "夜中腹減んないすか？",
+        link: "/author/mur/",
+      },
+      { id: 5, name: "KMR", slug: "kmr", description: "やりますねぇ！", link: "/author/kmr/" },
+      { id: 6, name: "遠野", slug: "tono", description: "後輩です", link: "/author/tono/" },
     ]),
   );
 

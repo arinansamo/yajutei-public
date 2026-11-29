@@ -28,11 +28,15 @@ export function escapeHtml(text: string): string {
     .replaceAll("'", "&#039;");
 }
 
+/** ページのソースを開いた人だけが読む一言。 */
+const SOURCE_COMMENT = "<!-- 野獣邸へようこそ。アイスティーしかなかったけどいいかな？ -->";
+
 /** WordPress の画面の head。 */
 function head(title: string): string {
   return `<!DOCTYPE html>
 <html lang="ja">
 <head>
+${SOURCE_COMMENT}
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
 <meta name="viewport" content="width=device-width" />
 <meta name="robots" content="max-image-preview:large, noindex, noarchive" />
@@ -65,7 +69,7 @@ ${errorBox}
 <input type="password" name="pwd" id="user_pass" class="input password-input" value="" size="20" autocomplete="current-password" />
 </div>
 </div>
-<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever" /> <label for="rememberme">ログイン状態を保存する</label></p>
+<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever" /> <label for="rememberme">ログイン状態を保存する（保存するとは言ってない）</label></p>
 <p class="submit">
 <input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="ログイン" />
 <input type="hidden" name="redirect_to" value="/wp-admin/" />
@@ -73,7 +77,7 @@ ${errorBox}
 </p>
 </form>
 <p id="nav"><a href="/wp-login.php?action=lostpassword">パスっワードをお忘れですか？（知将）</a></p>
-<p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ移動</a></p>
+<p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ帰る（屋上あります）</a></p>
 </div>
 </body>
 </html>`;
@@ -89,6 +93,68 @@ export function loginError(username: string): string {
   return `<strong>エラー</strong>: ユーザー名 <strong>${escapeHtml(username)}</strong> のパスワードが間違っています。 <a href="/wp-login.php?action=lostpassword">パスワードをお忘れですか ?</a>`;
 }
 
+/** トップページの投稿。新しい順。 */
+const POSTS: readonly {
+  id: number;
+  date: string;
+  label: string;
+  title: string;
+  body: string;
+  category: string;
+}[] = [
+  {
+    id: 810,
+    date: "2024-08-10T08:10:00+09:00",
+    label: "2024年8月10日",
+    title: "まあ、多少はね？",
+    body: "サイトを少しだけ新しくしました。アイスティーは今年も冷えてます。",
+    category: "お知らせ",
+  },
+  {
+    id: 514,
+    date: "2021-08-10T08:10:00+09:00",
+    label: "2021年8月10日",
+    title: "今年もこの日がやってきました",
+    body: "8 月 10 日です。そうだよ（便乗）。",
+    category: "日記",
+  },
+  {
+    id: 364,
+    date: "2020-05-14T11:45:14+09:00",
+    label: "2020年5月14日",
+    title: "ファッ！？",
+    body: "アクセスが 114514 件を超えました。たまげたなぁ。",
+    category: "お知らせ",
+  },
+  {
+    id: 114,
+    date: "2019-11-04T19:19:00+09:00",
+    label: "2019年11月4日",
+    title: "いいよ！こいよ！",
+    body: "本日の屋上は快晴です。日焼け止めは各自でお願いします。",
+    category: "屋上",
+  },
+  {
+    id: 1,
+    date: "2019-08-10T08:10:00+09:00",
+    label: "2019年8月10日",
+    title: "アイスティーしかなかったけどいいかな？",
+    body: "まずうちさぁ、屋上あんだけど……焼いてかない？",
+    category: "屋上",
+  },
+];
+
+/** トップページの見た目。ありふれたブログのテーマに似せる。 */
+const BLOG_CSS = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;color:#28303d;background:#d1e4dd;line-height:1.7}
+.site{max-width:1040px;margin:0 auto;padding:40px 24px;display:grid;grid-template-columns:1fr 280px;gap:48px}
+header.site-header{grid-column:1/-1;border-bottom:3px solid #28303d;padding-bottom:16px}
+.site-title{margin:0;font-size:2rem}.site-title a{color:inherit;text-decoration:none}
+.site-description{margin:4px 0 0;font-size:.95rem}
+article.post{margin-bottom:56px}.entry-title{font-size:1.6rem;margin:0 0 4px}.entry-title a{color:inherit}
+.entry-meta{font-size:.85rem;color:#39414d}
+aside h2{font-size:1rem;border-bottom:1px solid #28303d}aside ul{padding-left:1.2em}
+footer.site-footer{grid-column:1/-1;font-size:.85rem;border-top:1px solid #28303d;padding-top:16px}`;
+
 /** トップページ。 */
 export function homePage(): string {
   return `<!DOCTYPE html>
@@ -96,20 +162,35 @@ export function homePage(): string {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${escapeHtml(SITE_NAME)}</title>
+<title>${escapeHtml(SITE_NAME)} – 24歳、学生です</title>
+${SOURCE_COMMENT}
 <meta name="generator" content="WordPress ${WORDPRESS_VERSION}" />
+<meta name="description" content="屋上のある家に住む学生の日記です。アイスティーが冷えてます。" />
 <link rel="https://api.w.org/" href="/wp-json/" />
+<style>${BLOG_CSS}</style>
 </head>
 <body class="home blog">
-<header><h1 class="site-title"><a href="/">${escapeHtml(SITE_NAME)}</a></h1></header>
+<div class="site">
+<header class="site-header">
+<h1 class="site-title"><a href="/">${escapeHtml(SITE_NAME)}</a></h1>
+<p class="site-description">24歳、学生です。屋上あります。</p>
+</header>
 <main id="main">
-<article class="post">
-<h2 class="entry-title"><a href="/?p=1">アイスティーしかなかったけどいいかな？</a></h2>
-<div class="entry-meta"><time class="entry-date published" datetime="2019-08-10T08:10:00+09:00">2019年8月10日</time> 投稿者: 田所</div>
-<div class="entry-content"><p>まずうちさぁ、屋上あんだけど……焼いてかない？</p></div>
-</article>
+${POSTS.map(
+  (post) => `<article class="post" id="post-${post.id}">
+<h2 class="entry-title"><a href="/?p=${post.id}">${post.title}</a></h2>
+<div class="entry-meta"><time class="entry-date published" datetime="${post.date}">${post.label}</time> 投稿者: 田所 カテゴリー: ${post.category}</div>
+<div class="entry-content"><p>${post.body}</p></div>
+</article>`,
+).join("\n")}
 </main>
-<footer><p>Proudly powered by WordPress</p></footer>
+<aside class="widget-area">
+<section><h2>カテゴリー</h2><ul><li>屋上 (2)</li><li>お知らせ (2)</li><li>日記 (1)</li><li>迫真空手部 (0)</li></ul></section>
+<section><h2>最近のコメント</h2><ul><li>MUR より「夜中腹減んないすか？」</li><li>KMR より「やりますねぇ！」</li><li>淫夢くん より「（ガッツポーズ）」</li></ul></section>
+<section><h2>アーカイブ</h2><ul><li>2024年8月</li><li>2021年8月</li><li>2020年5月</li><li>2019年11月</li><li>2019年8月</li></ul></section>
+</aside>
+<footer class="site-footer"><p>&copy; 2019–2026 ${escapeHtml(SITE_NAME)}（来場者 114514 人）　Proudly powered by WordPress（迫真）</p></footer>
+</div>
 </body>
 </html>`;
 }
@@ -120,13 +201,23 @@ export function notFoundPage(): string {
 <html lang="ja">
 <head>
 <meta charset="UTF-8" />
-<title>ページが見つかりませんでした – ${escapeHtml(SITE_NAME)}</title>
+<title>（そんなページは）ないです – ${escapeHtml(SITE_NAME)}</title>
+${SOURCE_COMMENT}
 <meta name="generator" content="WordPress ${WORDPRESS_VERSION}" />
+<style>${BLOG_CSS}</style>
 </head>
 <body class="error404">
+<div class="site">
+<header class="site-header">
+<p class="site-title"><a href="/">${escapeHtml(SITE_NAME)}</a></p>
+<p class="site-description">24歳、学生です。屋上あります。</p>
+</header>
 <main id="main">
 <h1 class="page-title">（そんなページは存在し）ないです</h1>
+<p>お探しのページは、屋上に行ったまま戻ってきません。<a href="/">トップページ</a>へ戻って、どうぞ。</p>
 </main>
+<footer class="site-footer"><p>&copy; 2019–2026 ${escapeHtml(SITE_NAME)}　Proudly powered by WordPress（迫真）</p></footer>
+</div>
 </body>
 </html>`;
 }
@@ -138,6 +229,7 @@ export function tooLargePage(): string {
 <body>
 <center><h1>413 Request Entity Too Large</h1></center>
 <hr><center>nginx</center>
+<!-- 入りきらないです（半ギレ） -->
 </body>
 </html>`;
 }
@@ -149,6 +241,7 @@ export function serverErrorPage(): string {
 <body>
 <center><h1>500 Internal Server Error</h1></center>
 <hr><center>nginx</center>
+<!-- ンアーッ！（サーバーの悲鳴） -->
 </body>
 </html>`;
 }
@@ -161,18 +254,23 @@ export function readmePage(): string {
 <meta name="viewport" content="width=device-width" />
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 <title>WordPress &#8250; ReadMe</title>
+${SOURCE_COMMENT}
 </head>
 <body>
 <h1 id="logo"><img alt="WordPress" src="wp-admin/images/wordpress-logo.png" /><br /> バージョン ${WORDPRESS_VERSION}</h1>
-<p style="text-align: center">セマンティックなパブリッシングプラットフォーム</p>
+<p style="text-align: center">セマンティックなパブリッシングプラットフォーム（迫真）</p>
+<h2>はじめに</h2>
+<p>野獣邸へようこそ。アイスティーしかなかったけどいいかな？</p>
 </body>
 </html>`;
 }
 
 /** robots.txt。 */
 export const ROBOTS_TXT = `# 屋上には上がらないでください
+# アイスティーは冷えてます
 User-agent: *
 Disallow: /wp-admin/
+Disallow: /okujou/
 Allow: /wp-admin/admin-ajax.php
 `;
 
@@ -216,7 +314,7 @@ export function lostPasswordPage(options: {
 <body class="login no-js login-action-lostpassword wp-core-ui locale-ja">
 <div id="login">
 <h1><a href="https://ja.wordpress.org/">Powered by WordPress</a></h1>
-<p class="message">ユーザー名またはメールアドレスを入力してください。新しいパスワードを作成するためのリンクをメールで受け取ります。</p>
+<p class="message">ユーザー名またはメールアドレスを入力してください。新しいパスワードを作成するためのリンクをメールで受け取ります（届くとは言ってない）。</p>
 ${errorBox}
 <form name="lostpasswordform" id="lostpasswordform" action="/wp-login.php?action=lostpassword" method="post">
 <p>
@@ -224,9 +322,9 @@ ${errorBox}
 <input type="text" name="user_login" id="user_login" class="input" value="${escapeHtml(username)}" size="20" autocapitalize="off" autocomplete="username" />
 </p>
 ${captcha}
-<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="新しいパスワードを取得" /></p>
+<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="新しいパスワードを取得（できるとは言ってない）" /></p>
 </form>
-<p id="nav"><a href="/wp-login.php">ログイン</a></p>
+<p id="nav"><a href="/wp-login.php">ログイン（できない）</a></p>
 <p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ移動</a></p>
 </div>
 </body>
