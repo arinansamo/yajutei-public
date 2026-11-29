@@ -1,0 +1,61 @@
+[
+  // 改名はこのファイルでしない——名前が照合キーなので apply には削除＋新設に見え、装着ゼロの新札が増えるだけ。
+  // 改名は `gh label edit 旧名 --name 新名`（装着を保つ）→ `pnpm labels:backup` で取り込む。
+  // 当てはまるもの（issue-labeler が本文のチェックボックスから自動で貼る）
+  {
+    "name": "UA-PC",
+    "color": "5A6570",
+    "description": "PC での見え方・振る舞いに影響する"
+  },
+  {
+    "name": "UA-SP",
+    "color": "5A6570",
+    "description": "スマホでの見え方・振る舞いに影響する"
+  },
+  {
+    "name": "data",
+    "color": "96866D",
+    "description": "記録・DB・バックアップに触れる"
+  },
+  {
+    "name": "UIUX",
+    "color": "78968A",
+    "description": "見た目・操作感。データには触れない"
+  },
+  {
+    "name": "infrastructure",
+    "color": "4F6D7A",
+    "description": "サーバー・Docker・ポート・ファイアウォール・Tailscale に触れる"
+  },
+  {
+    "name": "safety",
+    "color": "9E3B3B",
+    "description": "守るルールに触れる（外への通信・偽データの作り方・公開範囲・鍵）。二度見する"
+  },
+  {
+    "name": "tooling",
+    "color": "8A7F96",
+    "description": "アプリ本体ではなく、作る側の道具立て（skill・テンプレ・script・CI 等）"
+  },
+  {
+    "name": "refactor",
+    "color": "6F42C1",
+    "description": "振る舞いを変えずに構造を直す"
+  },
+  // 汎用（人間の起票窓口）
+  {
+    "name": "bug",
+    "color": "d73a4a",
+    "description": "不具合。想定どおり動かない"
+  },
+  {
+    "name": "documentation",
+    "color": "0075ca",
+    "description": "ドキュメントの追加・修正"
+  },
+  {
+    "name": "enhancement",
+    "color": "a2eeef",
+    "description": "機能の要望・改善提案"
+  }
+]
