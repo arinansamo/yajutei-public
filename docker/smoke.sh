@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # docker compose で立ち上げた罠と記録係が、決めたとおりにつながっているかを確かめる。
-# 先に `docker compose up -d --build --wait` で立ち上げておく。CI（.github/workflows/compose.yml）から呼ぶ。
+# 先に `docker compose -f docker/compose.yaml up -d --build --wait` で立ち上げておく。
+# CI（.github/workflows/compose.yml）から呼ぶ。どこから呼んでも、この横の compose.yaml を相手にする
 set -euo pipefail
+export COMPOSE_FILE="$(dirname "$0")/compose.yaml"
 
 BASE="http://127.0.0.1:${TRAP_PORT:-8080}"
 failed=0

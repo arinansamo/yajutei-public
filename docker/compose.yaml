@@ -1,7 +1,10 @@
-# 罠・記録係・入口の nginx を、まとめて起動・停止する。
+# 罠・記録係・入口の nginx を、まとめて起動・停止する。リポジトリの直下から:
 #
-#   docker compose up -d --build   起動する（初回と、コードを変えたあとは --build）
-#   docker compose down            止める（記録は消えない）
+#   docker compose -f docker/compose.yaml up -d --build   起動する（初回と、コードを変えたあとは --build）
+#   docker compose -f docker/compose.yaml down            止める（記録は消えない）
+#
+# 下の ${TRAP_BIND} などは、シェルの環境変数で渡す。ファイルに書くなら、docker compose は
+# この compose.yaml の横（docker/.env）を読む。リポジトリ直下の .env は読まない
 #
 # つながり方:
 #   世界 ── edge（nginx） ──front── traps ──back── recorder
@@ -14,28 +17,38 @@
 
 name: yajutei
 
+# どのコンテナにも付ける守り: ファイルは読み取り専用、特別な権限は全部外し、途中で権限を上げさせない
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+# 罠と記録係のイメージは docker/Dockerfile から作る。ソースを読むので、渡すのはリポジトリの直下
+x-build: &build
+  context: ..
+  dockerfile: docker/Dockerfile
+
 services:
   edge:
+    <<: *hardened
     # 一般ユーザーで動く nginx。ダイジェストで固定する
     image: nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
     ports:
       # 既定は手元だけで待ち受ける。サーバーで世界に開くときは TRAP_BIND=0.0.0.0 TRAP_PORT=80 を渡す
       - "${TRAP_BIND:-127.0.0.1}:${TRAP_PORT:-8080}:8080"
     volumes:
-      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    tmpfs: [/tmp]
     networks: [internet, front]
     depends_on:
       traps:
         condition: service_started
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    restart: unless-stopped
 
   traps:
+    <<: *hardened
     build:
-      context: .
+      <<: *build
       target: traps
     environment:
       RECORDER_URL: http://recorder:3000/records
@@ -45,28 +58,31 @@ services:
     depends_on:
       recorder:
         condition: service_healthy
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    init: true
     mem_limit: 256m
     pids_limit: 128
-    init: true
-    restart: unless-stopped
 
   recorder:
+    <<: *hardened
     build:
-      context: .
+      <<: *build
       target: recorder
     volumes:
       - recorder-data:/data
     networks: [back]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - 'fetch("http://127.0.0.1:3000/health").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 5
+    init: true
     mem_limit: 256m
     pids_limit: 64
-    init: true
-    restart: unless-stopped
 
 networks:
   # edge が世界から受けるためのネットワーク。
