@@ -156,19 +156,8 @@ article.post{margin-bottom:56px}.entry-title{font-size:1.6rem;margin:0 0 4px}.en
 aside h2{font-size:1rem;border-bottom:1px solid #28303d}aside ul{padding-left:1.2em}
 footer.site-footer{grid-column:1/-1;font-size:.85rem;border-top:1px solid #28303d;padding-top:16px}`;
 
-/** コメントを投稿されたあとに、トップページの上に出すお礼（本物の WordPress の「承認待ち」の知らせの場所）。 */
-const COMMENT_THANKS =
-  "コメントをお寄せいただき、誠にありがとうございます。いいゾ〜これ。管理人が確認のうえ、公開いたします（公開するとは申しておりません）。";
-
-/**
- * トップページ。
- * @param options commentPending が true なら、コメントの承認待ちの知らせを出す
- * @returns HTML
- */
-export function homePage(options: { commentPending?: boolean } = {}): string {
-  const notice = options.commentPending
-    ? `<p class="comment-awaiting-moderation">${COMMENT_THANKS}</p>`
-    : "";
+/** トップページ。 */
+export function homePage(): string {
   return `<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -188,7 +177,6 @@ ${SOURCE_COMMENT}
 <p class="site-description">24歳、学生です。屋上あります。</p>
 </header>
 <main id="main">
-${notice}
 ${POSTS.map(
   (post) => `<article class="post" id="post-${post.id}">
 <h2 class="entry-title"><a href="/?p=${post.id}">${post.title}</a></h2>
@@ -327,7 +315,7 @@ export function lostPasswordPage(options: {
 <body class="login no-js login-action-lostpassword wp-core-ui locale-ja">
 <div id="login">
 <h1><a href="https://ja.wordpress.org/">Powered by WordPress</a></h1>
-<p class="message">ユーザー名またはメールアドレスを入力してください。新しいパスワードを作成するためのリンクを、メールでお送りいたします（お届けするとは申しておりません）。</p>
+<p class="message">ユーザー名またはメールアドレスを入力してください。新しいパスワードを作成するためのリンクをメールで受け取ります（届くとは言ってない）。</p>
 ${errorBox}
 <form name="lostpasswordform" id="lostpasswordform" action="/wp-login.php?action=lostpassword" method="post">
 <p>
@@ -335,9 +323,9 @@ ${errorBox}
 <input type="text" name="user_login" id="user_login" class="input" value="${escapeHtml(username)}" size="20" autocapitalize="off" autocomplete="username" />
 </p>
 ${captcha}
-<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="新しいパスワードをいただく" /></p>
+<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="新しいパスワードを取得（できるとは言ってない）" /></p>
 </form>
-<p id="nav"><a href="/wp-login.php">ログイン画面へお戻りください</a></p>
+<p id="nav"><a href="/wp-login.php">ログイン（できない）</a></p>
 <p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ移動</a></p>
 </div>
 </body>

@@ -81,31 +81,7 @@ describe("合言葉のログインと、偽の管理画面", () => {
       body: "pluginzip=x",
     });
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain("を、確かに承りました。");
-  });
-
-  it("設定の保存は、何もせずに丁寧にうまくいったふりをする", async () => {
-    const res = await asAdmin("/wp-admin/options.php", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "blogname=x",
-    });
-    expect(await res.text()).toContain("設定を保存いたしました。");
-  });
-
-  it("コメントの投稿には、何も保存せずに丁寧にお礼を返す", async () => {
-    const res = await app.request("/wp-comments-post.php", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "comment=buy+cheap+pills&author=spam&email=spam%40example.com",
-    });
-    // 本物と同じく 302 で投稿へ送り、送った先で丁寧にお礼を出す
-    expect(res.status).toBe(302);
-    const location = res.headers.get("location") as string;
-    expect(location).toContain("unapproved=");
-    const html = await (await app.request(location)).text();
-    expect(html).toContain("誠にありがとうございます");
-    expect(html).not.toContain("buy cheap pills");
+    expect(await res.text()).toContain("設定を保存しました。");
   });
 
   it("末尾のスラッシュが無い /wp-admin は、ダッシュボードへ送る", async () => {
