@@ -1,0 +1,87 @@
+# 罠・記録係・入口の nginx を、まとめて起動・停止する。
+#
+#   docker compose up -d --build   起動する（初回と、コードを変えたあとは --build）
+#   docker compose down            止める（記録は消えない）
+#
+# つながり方:
+#   世界 ── edge（nginx） ──front── traps ──back── recorder
+#
+# - 世界から届くのは edge だけ。edge は罠にだけ中継し、自分から外へは出ない
+# - front と back はどちらも internal（外へ出る道の無いネットワーク）。
+#   罠と記録係は外（インターネット）へ一切出られず、罠が届くのは edge と記録係だけ
+# - 記録係はどのポートも開かない。edge からも届かない（back にいないので）
+# - 記録の SQLite は recorder-data ボリュームに置く。コンテナを作り直しても消えない
+
+name: yajutei
+
+services:
+  edge:
+    # 一般ユーザーで動く nginx。ダイジェストで固定する
+    image: nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+    ports:
+      # 既定は手元だけで待ち受ける。サーバーで世界に開くときは TRAP_BIND=0.0.0.0 TRAP_PORT=80 を渡す
+      - "${TRAP_BIND:-127.0.0.1}:${TRAP_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [internet, front]
+    depends_on:
+      traps:
+        condition: service_started
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  traps:
+    build:
+      context: .
+      target: traps
+    environment:
+      RECORDER_URL: http://recorder:3000/records
+      # 攻撃元は edge の付けるヘッダーから読む
+      BEHIND_PROXY: "1"
+    networks: [front, back]
+    depends_on:
+      recorder:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    init: true
+    restart: unless-stopped
+
+  recorder:
+    build:
+      context: .
+      target: recorder
+    volumes:
+      - recorder-data:/data
+    networks: [back]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    init: true
+    restart: unless-stopped
+
+networks:
+  # edge が世界から受けるためのネットワーク。
+  # 送り元の書き換え（マスカレード）を切って、edge から外へ出る通信は返事が戻らないようにする。
+  # 世界から受けて返す通信は、ポートの公開の仕組みで戻るので困らない。
+  # サーバーでは、ホストのファイアウォールでも edge の外向きを閉じる
+  internet:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  # edge と罠のあいだ
+  front:
+    internal: true
+  # 罠と記録係のあいだ
+  back:
+    internal: true
+
+volumes:
+  recorder-data: {}

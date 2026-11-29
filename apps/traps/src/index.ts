@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
+import { sourceFromProxyHeaders } from "./proxy-source.ts";
 import { createRecorderClient } from "./recorder-client.ts";
 import { createWordpressTrap } from "./wordpress/app.ts";
 
@@ -19,6 +20,10 @@ const report = createRecorderClient(recorderUrl, {
   },
 });
 
+// BEHIND_PROXY=1 のときは、前に置いた nginx が付けるヘッダーから攻撃元を読む（Docker Compose で動かすとき）。
+// 罠を直接世界に開くときは付けない。付けると、攻撃者がヘッダーで攻撃元を偽れる
+const behindProxy = process.env.BEHIND_PROXY === "1";
+
 // 止める合図を受けたら、流している名簿を流し終えさせ、その記録を送り終えるのを待ってから終わる
 const stop = new AbortController();
 
@@ -26,6 +31,8 @@ const app = createWordpressTrap({
   stopSignal: stop.signal,
   report,
   source: (c) => {
+    if (behindProxy)
+      return sourceFromProxyHeaders(c.req.header("x-real-ip"), c.req.header("x-real-port"));
     const { remote } = getConnInfo(c);
     if (remote.address === undefined || remote.port === undefined) return null;
     return { ip: remote.address, port: remote.port };

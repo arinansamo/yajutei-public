@@ -1,0 +1,46 @@
+name: Compose
+
+# docker compose で罠と記録係を本当に立ち上げ、つながり方が決めたとおりかを確かめる
+# （記録がたまる・記録係が外から見えない・罠と記録係が外へ出られない）。
+# イメージに入るものが変わったときだけ回す。
+
+on:
+  pull_request:
+    paths: &paths
+      - Dockerfile
+      - .dockerignore
+      - compose.yaml
+      - deploy/**
+      - scripts/compose-smoke.sh
+      - apps/traps/**
+      - apps/recorder/**
+      - packages/shared/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/compose.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose up -d --build --wait --wait-timeout 120
+      - run: bash scripts/compose-smoke.sh
+      - if: always()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down --volumes
