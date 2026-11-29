@@ -1,0 +1,20 @@
+{
+  "name": "yajutei",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.11.0",
+  "scripts": {
+    "labels:backup": "node scripts/labels-backup.ts",
+    "labels:apply": "node scripts/labels-apply.ts",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}

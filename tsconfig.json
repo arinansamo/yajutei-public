@@ -1,0 +1,16 @@
+{
+  // 根元の道具（scripts/ と .github/scripts/）用。どれも Node が .ts をそのまま動かすので、
+  // 型を剥がすだけで動く書き方に限り（erasableSyntaxOnly）、出力はしない（noEmit）。
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": ["scripts/**/*.ts", ".github/scripts/**/*.ts"]
+}
