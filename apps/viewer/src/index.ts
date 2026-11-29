@@ -1,0 +1,45 @@
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { serve } from "@hono/node-server";
+import { createViewerApp } from "./app.ts";
+import { parseExcludeSources } from "./summary.ts";
+
+// 記録係がためている SQLite のファイル
+const dbPath = process.env.DB_PATH || "/data/attacks.sqlite";
+// 自分たちの試しの分など、数えない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
+const excludeSources = parseExcludeSources(process.env.VIEWER_EXCLUDE_SOURCES);
+
+// 記録係が書いている最中の WAL の DB を、読むだけの口で開く。
+// 記録係がまだ動いておらずファイルが無いうちは開かず、ページには「まだ来客なし」と出す。来たら次に開く
+let db: DatabaseSync | null = null;
+/** DB を開く。開けたら、閉じるまで同じものを使い回す。 */
+function openDb(): DatabaseSync | null {
+  if (db === null && existsSync(dbPath)) {
+    // 記録係が書いているあいだは、待ってから読む（busy_timeout）
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+  }
+  return db;
+}
+
+const app = createViewerApp({ openDb, excludeSources });
+
+// 既定は手元だけで待ち受ける。送り元の IP アドレスが並ぶので、名簿は世界に開かない
+const hostname = process.env.HOST || "127.0.0.1";
+const port = Number(process.env.PORT) || 3000;
+const server = serve({ fetch: app.fetch, hostname, port }, (info) => {
+  console.log(`来客名簿が ${info.address}:${info.port} で待ち受けています`);
+});
+
+// 止めるときは、受け付けを閉じてから SQLite のファイルを閉じる。
+// 閉じ終わらないうちにもう一度合図が来たら、待たずに終わる
+let stopping = false;
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    server.close(() => {
+      db?.close();
+      process.exit(0);
+    });
+  });
+}

@@ -3,6 +3,9 @@
  */
 import { z } from "zod";
 
+export { DB_SCHEMA_SQL } from "./db-schema.ts";
+export { sourceKey } from "./source-key.ts";
+
 /** 罠の種類の一覧。 */
 export const TRAP_KINDS = ["wordpress", "ssh-tarpit", "ssh-shell"] as const;
 
@@ -34,7 +37,7 @@ const timestamp = z.iso.datetime().transform((value) => new Date(value).toISOStr
  * IPv6 は省略の仕方まで正規の短い形（小文字）にし、IPv4 を IPv6 の形で書いたもの
  * （::ffff:192.0.2.1 や ::ffff:c000:201）は IPv4 に戻す。
  */
-const ipAddress = z.union([z.ipv4(), z.ipv6()]).transform((value) => {
+export const IpAddressSchema = z.union([z.ipv4(), z.ipv6()]).transform((value) => {
   if (!value.includes(":")) return value;
   // URL の決まりは、IPv6 を正規の短い形で書き出す（::ffff:192.0.2.1 は ::ffff:c000:201 になる）
   const canonical = new URL(`http://[${value}]`).hostname.slice(1, -1);
@@ -52,7 +55,7 @@ const base = {
   /** 相手が離れた時刻（ISO 8601、UTC）。startedAt との差が、相手から奪った時間になる */
   endedAt: timestamp,
   /** 攻撃元の IP アドレス */
-  sourceIp: ipAddress,
+  sourceIp: IpAddressSchema,
   /** 攻撃元のポート */
   sourcePort: z.int().min(0).max(65535),
 };

@@ -9,12 +9,13 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     // テストのあるパッケージ。ダッシュボードはテストができたら足す
-    projects: ["apps/traps", "apps/recorder", "packages/shared"],
+    projects: ["apps/traps", "apps/recorder", "apps/viewer", "packages/shared"],
     coverage: {
       provider: "v8",
       include: [
         "apps/traps/src/**/*.ts",
         "apps/recorder/src/**/*.ts",
+        "apps/viewer/src/**/*.ts",
         "packages/shared/src/**/*.ts",
       ],
       // 各アプリの index.ts は、環境変数を読んで起動するだけの入口。Docker で立ち上げて確かめる（docker/smoke.sh）

@@ -1,0 +1,419 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DB_SCHEMA_SQL } from "@yajutei/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { createViewerApp } from "./app.ts";
+import { parseExcludeSources, readSummary } from "./summary.ts";
+
+/** 今の時刻。日本時間で 2026-11-29 12:00。 */
+const NOW = new Date("2026-11-29T03:00:00.000Z");
+
+/** 片付けるもの。 */
+const dirs: string[] = [];
+const dbs: DatabaseSync[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) if (db.isOpen) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** 一時フォルダの中の、DB のファイルの場所。ファイルはまだ作らない。 */
+function tempDbPath(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "yajutei-viewer-"));
+  dirs.push(dir);
+  return path.join(dir, "attacks.sqlite");
+}
+
+/** 記録 1 件。detail には罠ごとの項目を入れる。 */
+type Row = {
+  trap: string;
+  startedAt: string;
+  heldMs: number;
+  sourceIp: string;
+  detail: Record<string, unknown>;
+};
+
+/**
+ * 記録係と同じ表を一時フォルダに作って記録を入れ、本番と同じく読むだけの口で開いた DB を返す。
+ * 書き手は WAL のまま開きっぱなしにして、記録係が動いている最中に読むのと同じ形にする。
+ */
+function setupDb(rows: Row[], sourceDays: [string, string, number, number][] = []) {
+  const file = tempDbPath();
+  const writer = new DatabaseSync(file);
+  dbs.push(writer);
+  writer.exec("PRAGMA journal_mode = WAL");
+  writer.exec(DB_SCHEMA_SQL);
+  const insert = writer.prepare(
+    "INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail) VALUES (?, ?, ?, ?, ?, ?)",
+  );
+  for (const row of rows) {
+    const endedAt = new Date(Date.parse(row.startedAt) + row.heldMs).toISOString();
+    insert.run(row.trap, row.startedAt, endedAt, row.sourceIp, 40000, JSON.stringify(row.detail));
+  }
+  const addDay = writer.prepare(
+    "INSERT INTO source_days (source_key, day, stored, counted, last_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  for (const [key, day, stored, counted] of sourceDays) {
+    addDay.run(key, day, stored, counted, `${day}T00:00:00.000Z`);
+  }
+  const reader = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
+  dbs.push(reader);
+  return { writer, reader };
+}
+
+/** 偽 WordPress の記録の detail。 */
+function wp(
+  method: string,
+  pathname: string,
+  login: { username: string; password: string } | null = null,
+  userAgent: string | null = "Mozilla/5.0",
+) {
+  return { method, path: pathname, userAgent, status: 200, fakeRecords: 0, login };
+}
+
+/** よくある来客の記録。 */
+const ROWS: Row[] = [
+  // 日本時間 11/29 09:30
+  {
+    trap: "wordpress",
+    startedAt: "2026-11-29T00:30:00.000Z",
+    heldMs: 1500,
+    sourceIp: "203.0.113.1",
+    detail: wp(
+      "POST",
+      "/wp-login.php",
+      { username: "admin", password: "123456" },
+      "python-requests/2.32",
+    ),
+  },
+  // 日本時間 11/29 10:00
+  {
+    trap: "wordpress",
+    startedAt: "2026-11-29T01:00:00.000Z",
+    heldMs: 200,
+    sourceIp: "203.0.113.1",
+    detail: wp("GET", "/"),
+  },
+  // 日本時間 11/28 23:00（昨日）
+  {
+    trap: "wordpress",
+    startedAt: "2026-11-28T14:00:00.000Z",
+    heldMs: 1000,
+    sourceIp: "198.51.100.2",
+    detail: wp("POST", "/wp-login.php", { username: "admin", password: "123456" }),
+  },
+  // 日本時間 11/29 11:00
+  {
+    trap: "ssh-shell",
+    startedAt: "2026-11-29T02:00:00.000Z",
+    heldMs: 5 * 60_000,
+    sourceIp: "192.0.2.3",
+    detail: { login: { username: "root", password: "root" }, commands: ["uname -a"] },
+  },
+  // 日本時間 11/29 00:00 ちょうど（今日の始まり）
+  {
+    trap: "ssh-tarpit",
+    startedAt: "2026-11-28T15:00:00.000Z",
+    heldMs: 60 * 60_000,
+    sourceIp: "192.0.2.4",
+    detail: {},
+  },
+];
+
+/** ページを開いて HTML を返す。 */
+async function page(app: ReturnType<typeof createViewerApp>): Promise<string> {
+  const res = await app.request("/");
+  expect(res.status).toBe(200);
+  return res.text();
+}
+
+describe("来客名簿のページ", () => {
+  it("大きな数字・罠ごとの内訳・上限を超えた件数を出す", async () => {
+    const { reader } = setupDb(ROWS, [["203.0.113.1", "2026-11-29", 2, 7]]);
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary).toMatchObject({
+      total: 5,
+      // 昨日（日本時間）の 1 件を除く。日本時間の 0 時ちょうどは今日に入る
+      today: 4,
+      sources: 4,
+      heldMs: 1500 + 200 + 1000 + 5 * 60_000 + 60 * 60_000,
+      overflowCounted: 7,
+      byTrap: [
+        { trap: "wordpress", count: 3, heldMs: 2700 },
+        { trap: "ssh-shell", count: 1, heldMs: 5 * 60_000 },
+        { trap: "ssh-tarpit", count: 1, heldMs: 60 * 60_000 },
+      ],
+    });
+
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(html).toContain('<meta http-equiv="refresh" content="30" />');
+    expect(html).toContain("<title>野獣邸 来客名簿</title>");
+    expect(html).toContain('これまでの来客</span><span class="num">5</span>');
+    expect(html).toContain('今日の来客（日本時間）</span><span class="num">4</span>');
+    expect(html).toContain('送り元の数</span><span class="num">4</span>');
+    expect(html).toContain('奪った時間（迫真）</span><span class="num">1時間5分2秒</span>');
+    expect(html).toContain('（やりますねぇ）</span><span class="num">7</span>');
+    expect(html).toContain(
+      '<td>偽 WordPress</td><td class="n">3</td><td class="n">0時間0分2秒</td>',
+    );
+    expect(html).toContain('最終更新 <span class="mono">2026-11-29 12:00:00</span>');
+  });
+
+  it("ログインとページの番付を、多い順に出す", async () => {
+    const { reader } = setupDb(ROWS);
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary?.logins).toEqual([
+      { username: "admin", password: "123456", count: 2 },
+      { username: "root", password: "root", count: 1 },
+    ]);
+    expect(summary?.paths).toEqual([
+      { method: "POST", path: "/wp-login.php", count: 2 },
+      { method: "GET", path: "/", count: 1 },
+    ]);
+
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(html).toContain(
+      '<td class="n">1</td><td class="mono">admin</td><td class="mono">123456</td><td class="n">2</td>',
+    );
+    expect(html).toContain(
+      '<td class="n">1</td><td class="mono">POST</td><td class="mono">/wp-login.php</td><td class="n">2</td>',
+    );
+  });
+
+  it("番付は上位 20 までにする", async () => {
+    const rows: Row[] = Array.from({ length: 25 }, (_, i) => ({
+      trap: "wordpress",
+      startedAt: "2026-11-29T00:00:00.000Z",
+      heldMs: 10,
+      sourceIp: "203.0.113.1",
+      detail: wp("POST", `/page-${i}`, { username: `user-${i}`, password: "pw" }),
+    }));
+    const { reader } = setupDb(rows);
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary?.logins).toHaveLength(20);
+    expect(summary?.paths).toHaveLength(20);
+  });
+
+  it("新しい来客を、新しい順に 50 件まで、日本時間で出す", async () => {
+    const { reader } = setupDb(ROWS);
+    const summary = readSummary(reader, { now: NOW, excludeSources: [] });
+    expect(summary?.recent.map((visit) => visit.trap)).toEqual([
+      "ssh-shell",
+      "wordpress",
+      "wordpress",
+      "ssh-tarpit",
+      "wordpress",
+    ]);
+    expect(summary?.recent[0]).toMatchObject({
+      sourceIp: "192.0.2.3",
+      method: null,
+      path: null,
+      userAgent: null,
+      heldMs: 5 * 60_000,
+      label: "攻撃",
+    });
+
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    const times = [
+      "2026-11-29 11:00:00",
+      "2026-11-29 10:00:00",
+      "2026-11-29 09:30:00",
+      "2026-11-29 00:00:00",
+      "2026-11-28 23:00:00",
+    ].map((time) => html.indexOf(`<td class="mono">${time}</td>`));
+    expect(times.every((index) => index >= 0)).toBe(true);
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
+    expect(html).toContain('<td class="mono" title="POST /wp-login.php">POST /wp-login.php</td>');
+    expect(html).toContain('<td class="n">1.5秒</td>');
+    expect(html).toContain('<span class="tag tag-attack">攻撃</span>');
+    expect(html).toContain('<span class="tag tag-scout">下見</span>');
+
+    const many: Row[] = Array.from({ length: 60 }, (_, i) => ({
+      trap: "wordpress",
+      startedAt: new Date(Date.parse("2026-11-29T00:00:00.000Z") + i * 1000).toISOString(),
+      heldMs: 10,
+      sourceIp: "203.0.113.1",
+      detail: wp("GET", "/"),
+    }));
+    const { reader: manyReader } = setupDb(many);
+    const recent = readSummary(manyReader, { now: NOW, excludeSources: [] })?.recent ?? [];
+    expect(recent).toHaveLength(50);
+    expect(recent[0]?.startedAt).toBe("2026-11-29T00:00:59.000Z");
+  });
+
+  it("長い道具の名前は切り、全体は title に入れる", async () => {
+    const longAgent = `Mozilla/5.0 ${"x".repeat(200)}`;
+    const { reader } = setupDb([
+      {
+        trap: "wordpress",
+        startedAt: "2026-11-29T00:00:00.000Z",
+        heldMs: 10,
+        sourceIp: "203.0.113.1",
+        detail: wp("GET", "/robots.txt", null, longAgent),
+      },
+    ]);
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(html).toContain(`title="${longAgent}">${longAgent.slice(0, 59)}…</td>`);
+  });
+
+  it("攻撃者が送った文字は、エスケープしてから出す", async () => {
+    const evil = {
+      path: '/<script>alert("path")</script>?q=<img src=x onerror=alert(1)>',
+      username: "<script>alert('user')</script>",
+      password: '"><svg onload=alert(1)>',
+      userAgent: "</td><script>alert('ua')</script>",
+    };
+    const { reader } = setupDb([
+      {
+        trap: "wordpress",
+        startedAt: "2026-11-29T00:00:00.000Z",
+        heldMs: 10,
+        sourceIp: "203.0.113.1",
+        detail: wp(
+          "POST",
+          evil.path,
+          { username: evil.username, password: evil.password },
+          evil.userAgent,
+        ),
+      },
+    ]);
+    const html = await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    // ページは自前のスクリプトを持たないので、<script> が 1 つでもあれば漏れている
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/<img/i);
+    expect(html).not.toMatch(/<svg/i);
+    expect(html).toContain("&lt;script&gt;alert(&#39;user&#39;)&lt;/script&gt;");
+    expect(html).toContain("&quot;&gt;&lt;svg onload=alert(1)&gt;");
+    expect(html).toContain("&lt;/td&gt;&lt;script&gt;alert(&#39;ua&#39;)&lt;/script&gt;");
+    expect(html).toContain("/&lt;script&gt;alert(&quot;path&quot;)&lt;/script&gt;");
+  });
+
+  it("万一漏れても動かないよう、スクリプトと外の読み込みを止める見出しを付ける", async () => {
+    const res = await createViewerApp({ openDb: () => null }).request("/");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).not.toContain("script-src");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("除ける送り元は、どの数字・番付・一覧にも数えない", async () => {
+    const mine = "2001:db8:0:1::99";
+    const { reader } = setupDb(
+      [
+        ...ROWS,
+        {
+          trap: "wordpress",
+          startedAt: "2026-11-29T02:30:00.000Z",
+          heldMs: 99_000,
+          sourceIp: "192.0.2.99",
+          detail: wp(
+            "POST",
+            "/my-own-test",
+            { username: "tester", password: "tester-pw" },
+            "my-test-agent",
+          ),
+        },
+        {
+          trap: "ssh-shell",
+          startedAt: "2026-11-29T02:40:00.000Z",
+          heldMs: 99_000,
+          sourceIp: mine,
+          detail: { login: { username: "tester6", password: "tester6-pw" }, commands: [] },
+        },
+      ],
+      [
+        ["203.0.113.1", "2026-11-29", 2, 7],
+        ["192.0.2.99", "2026-11-29", 1, 1000],
+        ["2001:db8:0:1::/64", "2026-11-29", 1, 2000],
+      ],
+    );
+    // 書き方の違う IPv6 も、記録と同じ書き方にそろえて除ける
+    const excludeSources = parseExcludeSources(" 192.0.2.99 , 2001:DB8:0:1:0:0:0:99,");
+    const summary = readSummary(reader, { now: NOW, excludeSources });
+    expect(summary).toMatchObject({
+      total: 5,
+      today: 4,
+      sources: 4,
+      heldMs: 1500 + 200 + 1000 + 5 * 60_000 + 60 * 60_000,
+      overflowCounted: 7,
+    });
+
+    const html = await page(
+      createViewerApp({ openDb: () => reader, now: () => NOW, excludeSources }),
+    );
+    for (const text of ["192.0.2.99", mine, "my-own-test", "tester", "my-test-agent"]) {
+      expect(html).not.toContain(text);
+    }
+    expect(html).toContain('これまでの来客</span><span class="num">5</span>');
+  });
+
+  it("DB のファイルがまだ無いときは、落ちずに「まだ来客なし」と出す", async () => {
+    const html = await page(createViewerApp({ openDb: () => null, now: () => NOW }));
+    expect(html).toContain("まだ来客なし");
+  });
+
+  it("表がまだ無いときも、落ちずに「まだ来客なし」と出す", async () => {
+    const file = tempDbPath();
+    const empty = new DatabaseSync(file);
+    dbs.push(empty);
+    expect(readSummary(empty, { now: NOW, excludeSources: [] })).toBeNull();
+    expect(empty.isTransaction).toBe(false);
+    const html = await page(createViewerApp({ openDb: () => empty, now: () => NOW }));
+    expect(html).toContain("まだ来客なし");
+  });
+
+  it("記録がまだ 1 件も無いときは「まだ来客なし」と出し、上限を超えた分があればそれだけ出す", async () => {
+    const { reader } = setupDb([]);
+    expect(await page(createViewerApp({ openDb: () => reader, now: () => NOW }))).toContain(
+      "まだ来客なし",
+    );
+    expect(await page(createViewerApp({ openDb: () => reader, now: () => NOW }))).not.toContain(
+      "やりますねぇ",
+    );
+
+    const { reader: overflowOnly } = setupDb([], [["203.0.113.1", "2026-11-29", 0, 3]]);
+    const html = await page(createViewerApp({ openDb: () => overflowOnly, now: () => NOW }));
+    expect(html).toContain("まだ来客なし");
+    expect(html).toContain('（やりますねぇ）</span><span class="num">3</span>');
+  });
+
+  it("表が無い以外のエラーは握りつぶさない", async () => {
+    const { reader } = setupDb(ROWS);
+    reader.close();
+    expect(() => readSummary(reader, { now: NOW, excludeSources: [] })).toThrow();
+    const res = await createViewerApp({ openDb: () => reader, now: () => NOW }).request("/");
+    expect(res.status).toBe(500);
+  });
+
+  it("DB を書き換えない", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    const before = writer.prepare("SELECT count(*) AS n FROM attacks").get();
+    await page(createViewerApp({ openDb: () => reader, now: () => NOW }));
+    expect(writer.prepare("SELECT count(*) AS n FROM attacks").get()).toEqual(before);
+    expect(() => reader.exec("DELETE FROM attacks")).toThrow(/readonly/);
+  });
+});
+
+describe("GET /health", () => {
+  it("{ ok: true } を返す", async () => {
+    const res = await createViewerApp({ openDb: () => null }).request("/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+});
+
+describe("除ける送り元の指定", () => {
+  it("カンマで分け、空白と空の項目を捨て、記録と同じ書き方にそろえる", () => {
+    expect(parseExcludeSources(undefined)).toEqual([]);
+    expect(parseExcludeSources("")).toEqual([]);
+    expect(parseExcludeSources(" 192.0.2.1, ,::ffff:192.0.2.1,2001:DB8::1 ")).toEqual([
+      "192.0.2.1",
+      "2001:db8::1",
+    ]);
+  });
+
+  it("IP アドレスでないものがあれば止める", () => {
+    expect(() => parseExcludeSources("192.0.2.1,localhost")).toThrow(/localhost/);
+  });
+});

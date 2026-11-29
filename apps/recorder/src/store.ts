@@ -1,8 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AttackRecord } from "@yajutei/shared";
-import { sourceKey } from "./source-key.ts";
+import { type AttackRecord, DB_SCHEMA_SQL, sourceKey } from "@yajutei/shared";
 
 /** 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限を超えたので件数だけ数えた。 */
 export type InsertResult = "stored" | "counted";
@@ -35,9 +34,7 @@ export type StoreOptions = {
 const WAL_SIZE_LIMIT = 64 * 1024 * 1024;
 
 /**
- * SQLite のファイルを開き、なければ表を作る。
- * 罠の種類によらない項目は列に、罠ごとの項目は detail に JSON でまとめて入れる。
- * 時刻はミリ秒まで書いた UTC の ISO 8601 で入れるので、文字列の並びがそのまま時刻の並びになる。
+ * SQLite のファイルを開き、なければ表を作る（表の形は @yajutei/shared の DB_SCHEMA_SQL）。
  *
  * 1 つの送り元が大量に叩いて DB を埋め、ほかの攻撃が記録に残らなくなるのを防ぐため、
  * 送り元（sourceKey。IPv6 は /64）と日ごとに件数を数え、上限までだけ中身をためる。
@@ -59,27 +56,8 @@ export function openStore(
     PRAGMA wal_autocheckpoint = 1000;
     PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT};
     PRAGMA max_page_count = ${Math.max(1, Math.floor(maxBytes / pageSize))};
-    CREATE TABLE IF NOT EXISTS attacks (
-      id INTEGER PRIMARY KEY,
-      trap TEXT NOT NULL,
-      started_at TEXT NOT NULL,
-      ended_at TEXT NOT NULL,
-      source_ip TEXT NOT NULL,
-      source_port INTEGER NOT NULL,
-      detail TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS attacks_started_at ON attacks (started_at);
-    CREATE INDEX IF NOT EXISTS attacks_trap_started_at ON attacks (trap, started_at);
-    -- 送り元と日（UTC）ごとの件数。stored は中身ごとためた数、counted は上限を超えて数だけ数えた数
-    CREATE TABLE IF NOT EXISTS source_days (
-      source_key TEXT NOT NULL,
-      day TEXT NOT NULL,
-      stored INTEGER NOT NULL,
-      counted INTEGER NOT NULL,
-      last_at TEXT NOT NULL,
-      PRIMARY KEY (source_key, day)
-    ) STRICT, WITHOUT ROWID;
   `);
+  db.exec(DB_SCHEMA_SQL);
 
   const insertAttack = db.prepare(`
     INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail)
