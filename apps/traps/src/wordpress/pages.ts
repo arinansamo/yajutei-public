@@ -72,7 +72,7 @@ ${errorBox}
 <input type="hidden" name="testcookie" value="1" />
 </p>
 </form>
-<p id="nav"><a href="/wp-login.php?action=lostpassword">パスワードをお忘れですか ?</a></p>
+<p id="nav"><a href="/wp-login.php?action=lostpassword">パスっワードをお忘れですか？（知将）</a></p>
 <p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ移動</a></p>
 </div>
 </body>
@@ -195,4 +195,40 @@ export function xmlrpcFault(code: number, message: string): string {
   </fault>
 </methodResponse>
 `;
+}
+
+/**
+ * パスワードの再設定の画面。決して通らない画像認証を挟む。
+ * @param options error に失敗の知らせ、username に入力されたユーザー名、captcha に問題の部分の HTML を渡す
+ * @returns HTML
+ */
+export function lostPasswordPage(options: {
+  error?: string;
+  username?: string;
+  captcha: string;
+}): string {
+  const { error, username = "", captcha } = options;
+  const errorBox =
+    error === undefined
+      ? ""
+      : `<div id="login_error"><strong>エラー</strong>: ${escapeHtml(error)}<br /></div>`;
+  return `${head(`パスワードを忘れた場合 ‹ ${SITE_NAME} — WordPress`)}
+<body class="login no-js login-action-lostpassword wp-core-ui locale-ja">
+<div id="login">
+<h1><a href="https://ja.wordpress.org/">Powered by WordPress</a></h1>
+<p class="message">ユーザー名またはメールアドレスを入力してください。新しいパスワードを作成するためのリンクをメールで受け取ります。</p>
+${errorBox}
+<form name="lostpasswordform" id="lostpasswordform" action="/wp-login.php?action=lostpassword" method="post">
+<p>
+<label for="user_login">ユーザー名またはメールアドレス</label>
+<input type="text" name="user_login" id="user_login" class="input" value="${escapeHtml(username)}" size="20" autocapitalize="off" autocomplete="username" />
+</p>
+${captcha}
+<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="新しいパスワードを取得" /></p>
+</form>
+<p id="nav"><a href="/wp-login.php">ログイン</a></p>
+<p id="backtoblog"><a href="/">&larr; ${escapeHtml(SITE_NAME)} へ移動</a></p>
+</div>
+</body>
+</html>`;
 }

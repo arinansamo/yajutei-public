@@ -3,6 +3,7 @@ import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
 import type { Reporter } from "../recorder-client.ts";
+import { captchaBlock, captchaFailure, nextStage, parseStage } from "./captcha.ts";
 import {
   firstRowId,
   LEAKED_LIST_PATHS,
@@ -10,10 +11,12 @@ import {
   leakedListRow,
   ROW_INTERVALS_MS,
 } from "./leaked-list.ts";
+import { LOGIN_CSS } from "./login-css.ts";
 import {
   homePage,
   loginError,
   loginPage,
+  lostPasswordPage,
   notFoundPage,
   ROBOTS_TXT,
   readmePage,
@@ -47,6 +50,8 @@ export type WordpressTrapOptions = {
   };
   /** 罠を止めるときの合図。合図が来たら、流している名簿を流し終えて記録を送る */
   stopSignal?: AbortSignal;
+  /** 画像認証の画像を崩すための乱数（テストでは差し替える） */
+  captchaRandom?: () => number;
 };
 
 /**
@@ -98,7 +103,7 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   } = options.leakedList ?? {};
   // 空の一覧だと待たずに書き続けてしまうので、既定に戻す
   const intervalsMs = givenIntervalsMs.length > 0 ? givenIntervalsMs : ROW_INTERVALS_MS;
-  const { stopSignal } = options;
+  const { stopSignal, captchaRandom = Math.random } = options;
   let activeStreams = 0;
   const app = new Hono<{ Variables: Variables }>();
 
@@ -143,6 +148,30 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   app.get("/", (c) => c.html(homePage()));
   app.get("/readme.html", (c) => c.html(readmePage()));
   app.get("/robots.txt", (c) => c.text(ROBOTS_TXT));
+  // ログイン画面の見た目。これが無いと、人がのぞいたときに飾りの無い HTML が出て怪しまれる
+  app.get("/wp-admin/css/login.min.css", (c) => {
+    c.header("Content-Type", "text/css; charset=UTF-8");
+    return c.body(LOGIN_CSS);
+  });
+
+  // パスワードの再設定。決して通らない画像認証を挟み、答えるたびに問題を先へ進める
+  app.get("/wp-login.php", (c, next) => {
+    if (c.req.query("action") !== "lostpassword") return next();
+    return c.html(lostPasswordPage({ captcha: captchaBlock(0, captchaRandom) }));
+  });
+  app.post("/wp-login.php", async (c, next) => {
+    if (c.req.query("action") !== "lostpassword") return next();
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+    const stage = parseStage(form.captcha_stage);
+    const username = typeof form.user_login === "string" ? form.user_login : "";
+    return c.html(
+      lostPasswordPage({
+        error: captchaFailure(stage),
+        username,
+        captcha: captchaBlock(nextStage(stage), captchaRandom),
+      }),
+    );
+  });
 
   app.get("/wp-login.php", (c) => c.html(loginPage()));
   app.post("/wp-login.php", async (c) => {
