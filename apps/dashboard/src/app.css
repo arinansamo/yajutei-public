@@ -1,0 +1,10 @@
+:root {
+  color-scheme: dark;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  background: #05070a;
+  color: #c9d1d9;
+}
+
+body {
+  margin: 0;
+}

@@ -7,7 +7,7 @@
   "scripts": {
     "labels:backup": "node scripts/labels-backup.ts",
     "labels:apply": "node scripts/labels-apply.ts",
-    "typecheck": "tsc"
+    "typecheck": "tsc && pnpm -r --if-present typecheck"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
