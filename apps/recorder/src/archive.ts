@@ -8,16 +8,10 @@
  */
 import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { measureUsage, type Usage } from "@yajutei/shared";
 
-/** 使い具合（DB の上限に対する割合）。 */
-export type Usage = {
-  /** 使っている大きさ（バイト）。空きページを除いた本体と、-wal の大きさの合計 */
-  usedBytes: number;
-  /** DB の上限（バイト） */
-  maxBytes: number;
-  /** usedBytes ÷ maxBytes */
-  ratio: number;
-};
+// 使い具合の測り方は、記録係の見張りや来客名簿の満杯メーターと同じものを使う
+export { measureUsage, type Usage };
 
 /** 引っ越すかどうかの見立て。 */
 export type ArchivePlan = Usage &
@@ -33,25 +27,6 @@ export type PlanOptions = {
   /** -wal の大きさ（バイト）。無ければ 0 */
   walBytes: number;
 };
-
-/**
- * 今の使い具合を測る。SQLite は記録を消してもファイルが縮まない（消した分は空きページとして再利用される）ので、
- * ファイルの大きさではなく、空きページを除いたページの数で数える。
- * @param db 記録の DB
- * @param maxBytes DB の上限（バイト）
- * @param walBytes -wal の大きさ（バイト）
- */
-export function measureUsage(db: DatabaseSync, maxBytes: number, walBytes: number): Usage {
-  const { page_size: pageSize } = db.prepare("PRAGMA page_size").get() as { page_size: number };
-  const { page_count: pageCount } = db.prepare("PRAGMA page_count").get() as {
-    page_count: number;
-  };
-  const { freelist_count: freelist } = db.prepare("PRAGMA freelist_count").get() as {
-    freelist_count: number;
-  };
-  const usedBytes = (pageCount - freelist) * pageSize + walBytes;
-  return { usedBytes, maxBytes, ratio: usedBytes / maxBytes };
-}
 
 /**
  * 引っ越すかどうかと、どこまで引っ越すかを決める。

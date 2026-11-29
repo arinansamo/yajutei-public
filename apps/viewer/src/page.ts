@@ -164,11 +164,18 @@ function spillNote(count: number, table: string, missing: string): Html | string
 
 /**
  * 上限を超えて数だけ数えた分があるときの断り書き。どの数字にその分が入っているかと、
- * 1 日の総数の上限に届いた日を出す。数だけ数えた分が無ければ何も出さない。
+ * 1 日の総数の上限に届いた日と、DB が満杯に近かったので数だけ数えた件数を出す。数だけ数えた分が無ければ何も出さない。
  * @param summary DB から読んだ中身
  */
 function overflowNote(summary: Summary): Html | string {
-  if (summary.overflowCounted === 0 && summary.cappedDays.length === 0) return "";
+  const { usageStopped } = summary;
+  if (
+    summary.overflowCounted === 0 &&
+    summary.cappedDays.length === 0 &&
+    usageStopped.counted === 0
+  ) {
+    return "";
+  }
   return html`<p class="sub overflow">上限を超えて数だけ数えた分も、これまでの来客・今日の来客・奪った時間・罠ごとの内訳・国ごとの件数には入っています（送り元の数・番付・新しい来客には入っていません）</p>
 ${
   summary.cappedDays.length === 0
@@ -177,6 +184,11 @@ ${
         (row, i) =>
           html`${i === 0 ? "" : "、"}<span class="mono">${row.day}</span>（数だけ数えた分 ${formatCount(row.counted)} 件）`,
       )}。総数の上限は DB を守るためのものなので、自分たちの試し（除ける送り元）の分も数えています。このため、上の「上限を超えて数だけ数えた分」（自分たちの試しを除いた数）と合わないことがあります</p>`
+}
+${
+  usageStopped.counted === 0
+    ? ""
+    : html`<p class="sub usage-stopped">記録の置き場が満杯に近かった（記録係の RAW_STOP_RATIO の線を超えていた）ので、中身をためずに数だけ数えた分: ${formatCount(usageStopped.counted)} 件（最後は <span class="mono">${usageStopped.lastDay}</span>（UTC））。これも自分たちの試しの分を含みます</p>`
 }`;
 }
 

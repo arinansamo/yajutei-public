@@ -4,8 +4,8 @@
  * 記録係は上限に達すると、それ以上は記録をためられない（落ちずに断る）。
  * 満杯が近づいたことにページですぐ気づけるよう、7 割を超えたら目立たせ、9 割を超えたら赤くする。
  */
-import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { measureUsage, walBytesOf } from "@yajutei/shared";
 
 /** DB の使い具合。 */
 export type DbUsage = {
@@ -38,11 +38,9 @@ export const FULL_RATIO = 0.9;
  * @returns 使い具合
  */
 export function readDbUsage(db: DatabaseSync, dbPath: string, maxBytes: number): DbUsage {
-  const pragma = (name: string) =>
-    Number((db.prepare(`PRAGMA ${name}`).get() as Record<string, number>)[name]);
-  const usedPages = pragma("page_count") - pragma("freelist_count");
-  const wal = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  return { usedBytes: usedPages * pragma("page_size") + (wal?.size ?? 0), maxBytes };
+  // 記録係の見張りや引っ越しと同じ測り方を使う
+  const { usedBytes } = measureUsage(db, maxBytes, walBytesOf(dbPath));
+  return { usedBytes, maxBytes };
 }
 
 /**

@@ -106,6 +106,11 @@ export type Summary = {
   spilled: { sources: number; logins: number; paths: number };
   /** 1 日に中身ごとためる総数の上限に届いた日（新しい順に CAPPED_DAYS_SIZE まで）。届いた日が無ければ空 */
   cappedDays: CappedDay[];
+  /**
+   * DB の使い具合が線（記録係の RAW_STOP_RATIO）を超えていたので、中身を捨てて数だけ数えた件数と、最後にそうなった日（UTC）。
+   * DB を守るためのものなので、総数の上限と同じく、除ける送り元（自分たちの試し）の分も入る。一度も無ければ 0 と null
+   */
+  usageStopped: { counted: number; lastDay: string | null };
   /** 新しい来客の一覧（新しい順） */
   recent: Visit[];
 };
@@ -200,6 +205,16 @@ export function readSummary(
         }[]
       ).map((row) => [row.name, row.count]),
     );
+    // over_usage の列は、前からある DB には記録係が開くときに足す。名簿はそのあとに読み始める前提
+    // （docker/compose.yaml の viewer の depends_on: recorder: service_healthy）なので、列の有無は見ない。
+    // 名簿だけを新しくして記録係を古いまま動かすと、ここで失敗する。更新は記録係と名簿を一緒に上げる
+    const usageStopped = db
+      .prepare(
+        `SELECT coalesce(sum(over_usage), 0) AS counted,
+          max(CASE WHEN over_usage > 0 THEN day END) AS last_day
+        FROM daily_totals`,
+      )
+      .get() as { counted: number; last_day: string | null };
     const cappedDays = db
       .prepare(
         `SELECT day, over_total AS counted FROM daily_totals WHERE over_total > 0
@@ -244,6 +259,7 @@ export function readSummary(
       })),
       paths: paths.map((row) => ({ method: row.method, path: row.path, count: row.count })),
       cappedDays: cappedDays.map((row) => ({ day: row.day, counted: row.counted })),
+      usageStopped: { counted: usageStopped.counted, lastDay: usageStopped.last_day },
       spilled: {
         sources: spill.get("rollup_sources") ?? 0,
         logins: spill.get("rollup_logins") ?? 0,

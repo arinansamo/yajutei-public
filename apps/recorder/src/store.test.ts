@@ -208,7 +208,7 @@ describe("消さない集計表", () => {
     expect(query(file, ROLLUP.logins)).toMatchObject([{ count: 1 }]);
     expect(query(file, ROLLUP.paths)).toMatchObject([{ count: 1 }]);
     expect(query(file, "SELECT * FROM daily_totals")).toEqual([
-      { day: "2026-11-28", stored: 1, over_source: 1, over_total: 0 },
+      { day: "2026-11-28", stored: 1, over_source: 1, over_total: 0, over_usage: 0 },
     ]);
   });
 
@@ -452,7 +452,7 @@ describe("1 日に中身ごとためる総数の上限", () => {
     // 送り元の集計表は中身ごとためた分だけ
     expect(query(file, "SELECT count(*) AS n FROM rollup_sources")).toEqual([{ n: 2 }]);
     expect(query(file, "SELECT * FROM daily_totals")).toEqual([
-      { day: "2026-11-29", stored: 2, over_source: 0, over_total: 2 },
+      { day: "2026-11-29", stored: 2, over_source: 0, over_total: 2, over_usage: 0 },
     ]);
     // 送り元と日ごとの件数にも、数だけ数えた分が残る
     expect(store.sourceDay("192.0.2.3", "2026-11-29")).toEqual({ stored: 0, counted: 1 });
@@ -473,7 +473,7 @@ describe("1 日に中身ごとためる総数の上限", () => {
     store.insert(from("192.0.2.1"));
     store.insert(from("192.0.2.2"));
     expect(query(file, "SELECT * FROM daily_totals")).toEqual([
-      { day: "2026-11-29", stored: 1, over_source: 1, over_total: 1 },
+      { day: "2026-11-29", stored: 1, over_source: 1, over_total: 1, over_usage: 0 },
     ]);
   });
 
@@ -505,15 +505,147 @@ describe("1 日に中身ごとためる総数の上限", () => {
     db.close();
     const store = open(file, { dailyStoredLimit: 3 });
     expect(query(file, "SELECT * FROM daily_totals ORDER BY day")).toEqual([
-      { day: "2026-11-28", stored: 1, over_source: 0, over_total: 0 },
-      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 0 },
+      { day: "2026-11-28", stored: 1, over_source: 0, over_total: 0, over_usage: 0 },
+      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 0, over_usage: 0 },
     ]);
     expect(store.insert(from("192.0.2.3"))).toBe("counted");
     close(store);
     // 開き直しても、入れ直さない
     open(file, { dailyStoredLimit: 3 });
     expect(query(file, "SELECT * FROM daily_totals WHERE day = '2026-11-29'")).toEqual([
-      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 1 },
+      { day: "2026-11-29", stored: 3, over_source: 5, over_total: 1, over_usage: 0 },
+    ]);
+  });
+});
+
+describe("DB の使い具合が線を超えたら、生の記録をためずに数えるだけにする", () => {
+  /** 道具の名前を長くして、生の記録 1 件を大きくした偽 WordPress の記録。hour は始まりの時刻をずらす時間の数。 */
+  function bulky(i: number, hour = 0) {
+    const startedAt = new Date(Date.parse("2026-11-01T00:00:00.000Z") + hour * 3_600_000 + i);
+    return record({
+      trap: "wordpress",
+      startedAt: startedAt.toISOString(),
+      endedAt: new Date(startedAt.getTime() + 1000).toISOString(),
+      sourceIp: "203.0.113.1",
+      method: "GET",
+      path: "/",
+      userAgent: `${"x".repeat(1000)}/${i}`,
+      status: 404,
+      fakeRecords: 0,
+      login: null,
+    });
+  }
+
+  it("線を超えたら生の記録はためず、上限の手前でも集計表と日ごとの件数には足し続ける", () => {
+    const file = tempDb();
+    const warnings: string[] = [];
+    const store = open(file, {
+      maxBytes: 512 * 1024,
+      rawStopRatio: 0.8,
+      usageCheckEvery: 1,
+      perSourceDailyLimit: 1e9,
+      warn: (message) => warnings.push(message),
+    });
+    // 線を超えるまでためる
+    let stored = 0;
+    while (store.insert(bulky(stored)) === "stored") stored++;
+    expect(stored).toBeGreaterThan(50);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+      /^記録の DB の使い具合が 8\d\.\d% になったので、生の記録はためずに数えるだけにします$/,
+    );
+
+    // 線を超えたあとは、時間をずらして集計表の行が増えても、書き込みは失敗しない
+    const counted = 300;
+    for (let i = 1; i <= counted; i++) expect(store.insert(bulky(i, i))).toBe("counted");
+    // 線を超えたときの 1 件と、そのあとの分
+    const raw = query(file, "SELECT count(*) AS n FROM attacks");
+    expect(raw).toEqual([{ n: stored }]);
+    expect(query(file, "SELECT sum(count) AS n FROM rollup_hours")).toEqual([
+      { n: stored + 1 + counted },
+    ]);
+    expect(query(file, "SELECT count(*) AS n FROM rollup_hours")).toEqual([{ n: counted + 1 }]);
+    expect(
+      query(file, "SELECT sum(stored) AS stored, sum(over_usage) AS over_usage FROM daily_totals"),
+    ).toEqual([{ stored, over_usage: 1 + counted }]);
+    expect(store.sourceDay("203.0.113.1", "2026-11-01")).toMatchObject({ stored });
+  });
+
+  it("線を超えなければ、上限に届いて書き込みが失敗する（見張りが無いと集計表まで止まる）", () => {
+    const file = tempDb();
+    const store = open(file, {
+      maxBytes: 512 * 1024,
+      rawStopRatio: 0.999,
+      perSourceDailyLimit: 1e9,
+    });
+    expect(() => {
+      for (let i = 0; i < 2000; i++) store.insert(bulky(i));
+    }).toThrow(/full/);
+  });
+
+  it("引っ越しで古い記録が消えて線より下がれば、次に測ったときに、またためる", () => {
+    const file = tempDb();
+    const warnings: string[] = [];
+    const store = open(file, {
+      maxBytes: 512 * 1024,
+      rawStopRatio: 0.8,
+      usageCheckEvery: 1,
+      perSourceDailyLimit: 1e9,
+      warn: (message) => warnings.push(message),
+    });
+    let i = 0;
+    while (store.insert(bulky(i)) === "stored") i++;
+    // 引っ越しが古い記録を消したとき
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM attacks");
+    db.close();
+    expect(store.insert(bulky(i + 1))).toBe("stored");
+    expect(warnings[1]).toMatch(/に下がったので、生の記録をまたためます$/);
+  });
+
+  it("使い具合は、決めた件数ごとにだけ測り直す（そのぶん、線を超えてから多くてもその件数までためる）", () => {
+    /** 線を超えて数えるだけになるまでに、ためた件数。 */
+    const storedUntilStop = (usageCheckEvery: number) => {
+      const store = open(tempDb(), {
+        maxBytes: 512 * 1024,
+        rawStopRatio: 0.8,
+        usageCheckEvery,
+        perSourceDailyLimit: 1e9,
+      });
+      let stored = 0;
+      while (store.insert(bulky(stored)) === "stored") stored++;
+      return stored;
+    };
+    const everyTime = storedUntilStop(1);
+    const every50 = storedUntilStop(50);
+    expect(every50).toBeGreaterThanOrEqual(everyTime);
+    expect(every50 - everyTime).toBeLessThan(50);
+    // 測るのは 1 件目と、そのあと 50 件ごと
+    expect(every50 % 50).toBe(0);
+  });
+
+  it.each([0, 1, -0.1, 1.5, Number.NaN])("線が %s なら、開かずに止める", (rawStopRatio) => {
+    expect(() => openStore(":memory:", { rawStopRatio })).toThrow(/rawStopRatio/);
+  });
+
+  it.each([0, 1.5])("測り直す間隔が %s なら、開かずに止める", (usageCheckEvery) => {
+    expect(() => openStore(":memory:", { usageCheckEvery })).toThrow(/usageCheckEvery/);
+  });
+
+  it("前からある DB の日ごとの総数の表には、使い具合の線で数えた数の列を足す（前の日の分は 0）", () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    db.exec(`
+      CREATE TABLE daily_totals (
+        day TEXT NOT NULL PRIMARY KEY, stored INTEGER NOT NULL, over_source INTEGER NOT NULL,
+        over_total INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO daily_totals VALUES ('2026-11-28', 5, 1, 0);
+    `);
+    db.close();
+    close(open(file));
+    expect(query(file, "SELECT * FROM daily_totals")).toEqual([
+      { day: "2026-11-28", stored: 5, over_source: 1, over_total: 0, over_usage: 0 },
     ]);
   });
 });

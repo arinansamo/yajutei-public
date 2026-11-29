@@ -58,6 +58,8 @@ function setupDb(
   const insert = writer.prepare(
     "INSERT INTO attacks (trap, started_at, ended_at, source_ip, source_port, detail, country, as_org) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
+  // 1 件ずつ書き終えると遅いので、まとめて 1 つのまとまりで書く（記録の多いテストが時間切れにならないように）
+  writer.exec("BEGIN");
   for (const row of rows) {
     const endedAt = new Date(Date.parse(row.startedAt) + row.heldMs).toISOString();
     insert.run(
@@ -78,6 +80,7 @@ function setupDb(
     addDay.run(key, day, stored, counted, `${day}T00:00:00.000Z`);
   }
   backfillRollups(writer, { excludeSources });
+  writer.exec("COMMIT");
   const reader = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   dbs.push(reader);
   return { file, writer, reader };
@@ -540,6 +543,32 @@ describe("集計表から読む数字", () => {
     const html = await page(app);
     expect(html).toContain(
       '1 日にためる記録の総数の上限に届いた日（UTC）: <span class="mono">2026-11-29</span>（数だけ数えた分 56 件）、<span class="mono">2026-11-27</span>（数だけ数えた分 1,234 件）',
+    );
+    expect(html).toContain("上限を超えて数だけ数えた分も、これまでの来客");
+  });
+
+  it("DB が満杯に近かったので数だけ数えた件数と、最後にそうなった日を出す。一度も無ければ出さない", async () => {
+    const { writer, reader } = setupDb(ROWS);
+    const app = createViewerApp({ openDb: () => reader, now: () => NOW });
+    expect(readSummary(reader, { now: NOW, excludeSources: [] })?.usageStopped).toEqual({
+      counted: 0,
+      lastDay: null,
+    });
+    expect(await page(app)).not.toContain("満杯に近かった");
+
+    writer.exec(`
+      INSERT INTO daily_totals (day, stored, over_source, over_total, over_usage) VALUES
+        ('2026-11-27', 10, 0, 0, 1500),
+        ('2026-11-28', 10, 0, 0, 0),
+        ('2026-11-29', 10, 0, 0, 34);
+    `);
+    expect(readSummary(reader, { now: NOW, excludeSources: [] })?.usageStopped).toEqual({
+      counted: 1534,
+      lastDay: "2026-11-29",
+    });
+    const html = await page(app);
+    expect(html).toContain(
+      '記録の置き場が満杯に近かった（記録係の RAW_STOP_RATIO の線を超えていた）ので、中身をためずに数だけ数えた分: 1,534 件（最後は <span class="mono">2026-11-29</span>（UTC））',
     );
     expect(html).toContain("上限を超えて数だけ数えた分も、これまでの来客");
   });

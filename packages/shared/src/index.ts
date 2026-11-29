@@ -5,6 +5,7 @@ import { z } from "zod";
 
 export {
   ATTACK_ADDED_COLUMNS,
+  DAILY_TOTALS_ADDED_COLUMNS,
   DB_SCHEMA_SQL,
   DEFAULT_DB_MAX_BYTES,
   type LimitedRollupTable,
@@ -12,6 +13,7 @@ export {
   ROLLUP_TABLES,
   type RollupTable,
 } from "./db-schema.ts";
+export { measureUsage, type Usage, walBytesOf } from "./db-usage.ts";
 export {
   type BackfillResult,
   backfillRollups,

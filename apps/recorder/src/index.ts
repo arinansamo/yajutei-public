@@ -2,8 +2,9 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { parseExcludeSources } from "@yajutei/shared";
 import { createApp } from "./app.ts";
+import { parseRatio } from "./archive.ts";
 import { createGeoLookup } from "./geo.ts";
-import { openStore } from "./store.ts";
+import { DEFAULT_RAW_STOP_RATIO, openStore } from "./store.ts";
 
 // 既定の置き場所は、起動した場所によらず apps/recorder/data/ にする
 const dbPath =
@@ -16,11 +17,19 @@ const perSourceDailyLimit = Number(process.env.PER_SOURCE_DAILY_LIMIT) || undefi
 const dailyStoredLimit = Number(process.env.DAILY_STORED_LIMIT) || undefined;
 // 自分たちの試しの分など、集計表に入れない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
 const excludeSources = parseExcludeSources(process.env.EXCLUDE_SOURCES);
+// DB の使い具合がこの割合以上なら、生の記録はためずに数えるだけにする。既定は 0.9。
+// 数でないか、0 より大きく 1 より小さくなければ起動しない（openStore が確かめる）
+const rawStopRatio = parseRatio(
+  process.env.RAW_STOP_RATIO,
+  DEFAULT_RAW_STOP_RATIO,
+  "RAW_STOP_RATIO",
+);
 const store = openStore(dbPath, {
   maxBytes,
   perSourceDailyLimit,
   dailyStoredLimit,
   excludeSources,
+  rawStopRatio,
 });
 
 // 攻撃元の場所を割り出す住所録（GeoLite2）のフォルダ。渡されなければ割り出さない

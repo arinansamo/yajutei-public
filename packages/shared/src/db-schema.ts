@@ -64,6 +64,14 @@ export const ATTACK_ADDED_COLUMNS = [
   ["as_org", "TEXT"],
 ] as const;
 
+/**
+ * daily_totals にあとから足した列。前からある DB には無いので、記録係が開くときに足す（前の日の分は 0）。
+ */
+export const DAILY_TOTALS_ADDED_COLUMNS = [
+  // 記録の DB の使い具合が線（記録係の RAW_STOP_RATIO）を超えていたので、中身を捨てて数だけ数えた数
+  ["over_usage", "INTEGER NOT NULL DEFAULT 0"],
+] as const;
+
 export const DB_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS attacks (
   id INTEGER PRIMARY KEY,
@@ -88,12 +96,14 @@ CREATE TABLE IF NOT EXISTS source_days (
 ) STRICT, WITHOUT ROWID;
 -- 日（UTC）ごとの、すべての送り元を合わせた件数。1 日に中身ごとためる総数の上限を確かめるのに使う。
 -- stored は中身ごとためた数、over_source は同じ送り元の 1 日の上限を超えて数だけ数えた数、
--- over_total は 1 日の総数の上限を超えて数だけ数えた数（これが 1 以上の日は、総数の上限に届いた日）
+-- over_total は 1 日の総数の上限を超えて数だけ数えた数（これが 1 以上の日は、総数の上限に届いた日）。
+-- あとから足した列は DAILY_TOTALS_ADDED_COLUMNS
 CREATE TABLE IF NOT EXISTS daily_totals (
   day TEXT NOT NULL PRIMARY KEY,
   stored INTEGER NOT NULL,
   over_source INTEGER NOT NULL,
-  over_total INTEGER NOT NULL
+  over_total INTEGER NOT NULL,
+${DAILY_TOTALS_ADDED_COLUMNS.map(([name, type]) => `  ${name} ${type}`).join(",\n")}
 ) STRICT, WITHOUT ROWID;
 -- 1 時間（UTC の 'YYYY-MM-DDTHH'）・罠・国・都市ごとの件数と、奪った時間の合計（ミリ秒）。
 -- 1 時間ごとにするのは、日本時間の「今日」（UTC の 15 時から次の 15 時）を 24 個の束から出せるようにするため。

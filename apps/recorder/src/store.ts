@@ -6,8 +6,10 @@ import {
   type AttackRecord,
   backfillRollups,
   createRollupWriter,
+  DAILY_TOTALS_ADDED_COLUMNS,
   DB_SCHEMA_SQL,
   DEFAULT_DB_MAX_BYTES,
+  measureUsage,
   ROLLUP_TABLES,
   type RollupOptions,
   sourceKey,
@@ -16,12 +18,18 @@ import { type Geo, NO_GEO } from "./geo.ts";
 
 /**
  * 記録をためた結果。stored は中身ごとためた、counted は 1 日の上限（同じ送り元の上限か、総数の上限）を
- * 超えたので件数だけ数えた。
+ * 超えたか、DB の使い具合が線（rawStopRatio）を超えていたので件数だけ数えた。
  */
 export type InsertResult = "stored" | "counted";
 
 /** 1 日（UTC）に中身ごとためる記録の総数の、既定の上限。 */
 export const DEFAULT_DAILY_STORED_LIMIT = 300_000;
+
+/** DB の使い具合がこの割合以上なら、生の記録をためずに数えるだけにする（既定）。 */
+export const DEFAULT_RAW_STOP_RATIO = 0.9;
+
+/** 使い具合を測り直すまでに受け取る記録の件数（既定）。 */
+export const DEFAULT_USAGE_CHECK_EVERY = 100;
 
 /** 記録をためる口。 */
 export type Store = {
@@ -54,6 +62,17 @@ export type StoreOptions = {
    */
   dailyStoredLimit?: number;
   /**
+   * DB の使い具合（空きページを除いた本体の大きさ ÷ maxBytes。-wal は数えない）がこの割合以上なら、
+   * 生の記録はためずに数えるだけにする（0 より大きく 1 より小さい数）。
+   * 残りは、集計表（画面の数字）を足し続けるために取っておく。引っ越しが止まって DB が満杯に近づいても、数えることだけは続ける
+   */
+  rawStopRatio?: number;
+  /**
+   * 使い具合を測り直すまでに受け取る記録の件数。毎回測らずに済ませる。
+   * 測り直すまでのあいだにためる生の記録は、多くてもこの件数なので、線を少し超えるだけで済む
+   */
+  usageCheckEvery?: number;
+  /**
    * 集計表（rollup_ で始まる表）に入れない送り元（parseExcludeSources でそろえた IP アドレス）。自分たちの試しの分など。
    * 記録そのものは、ほかの送り元と同じくためる。あとでこの指定を変えても、それまでの集計は変わらない
    */
@@ -78,6 +97,8 @@ const WAL_SIZE_LIMIT = 64 * 1024 * 1024;
  * 中身ごとためた記録は、同じまとまりの中で、消さない集計表にも足す（除ける送り元の分は足さない）。
  * 上限を超えて件数だけ数えた記録も、時間・罠・場所ごとの件数と奪った時間（rollup_hours）には足す。
  * 押し寄せのときに、画面の件数が欠けないようにするため。
+ * DB の使い具合が線（rawStopRatio。既定 9 割）を超えたら、生の記録はためずに数えるだけにする。
+ * 残りは集計表に足し続けるために取っておき、DB が上限に届いて画面の数字まで止まるのを防ぐ。
  * 前からある DB に集計表が無ければ、開くときに作り、今ある記録から一度だけ数え直して入れる。
  * @param file SQLite のファイルの場所。":memory:" ならメモリの上だけに置く
  * @param options 大きさの上限・送り元ごとの 1 日の上限・集計表に入れない送り元など
@@ -91,9 +112,18 @@ export function openStore(
     dailyStoredLimit = DEFAULT_DAILY_STORED_LIMIT,
     excludeSources = [],
     rollupRowLimits,
+    rawStopRatio = DEFAULT_RAW_STOP_RATIO,
+    usageCheckEvery = DEFAULT_USAGE_CHECK_EVERY,
     warn = console.warn,
   }: StoreOptions = {},
 ): Store {
+  // 書き間違いで見張りが効かなくなったり、何もためなくなったりしないよう、おかしな値なら開かずに止める
+  if (!(rawStopRatio > 0 && rawStopRatio < 1)) {
+    throw new Error(`rawStopRatio は 0 より大きく 1 より小さい数にしてください: ${rawStopRatio}`);
+  }
+  if (!(Number.isSafeInteger(usageCheckEvery) && usageCheckEvery >= 1)) {
+    throw new Error(`usageCheckEvery は 1 以上の整数にしてください: ${usageCheckEvery}`);
+  }
   if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   const { page_size: pageSize } = db.prepare("PRAGMA page_size").get() as { page_size: number };
@@ -116,13 +146,9 @@ export function openStore(
       ).map((row) => row.name),
     );
     db.exec(DB_SCHEMA_SQL);
-    // 前からある DB には、あとから足した列が無いので足す（前の記録の分は NULL のまま）
-    const columns = new Set(
-      (db.prepare("PRAGMA table_info(attacks)").all() as { name: string }[]).map((c) => c.name),
-    );
-    for (const [name, type] of ATTACK_ADDED_COLUMNS) {
-      if (!columns.has(name)) db.exec(`ALTER TABLE attacks ADD COLUMN ${name} ${type}`);
-    }
+    // 前からある DB には、あとから足した列が無いので足す（前の記録の分は、場所は NULL、件数は 0 のまま）
+    addMissingColumns(db, "attacks", ATTACK_ADDED_COLUMNS);
+    addMissingColumns(db, "daily_totals", DAILY_TOTALS_ADDED_COLUMNS);
     // 日ごとの総数の表を今作ったなら、送り元と日ごとの件数を足し合わせて入れる。
     // それまで上限を超えて数えたのは、同じ送り元の上限の分だけだった
     if (!existing.has("daily_totals")) {
@@ -171,13 +197,41 @@ export function openStore(
   `);
   const getTotal = db.prepare("SELECT stored FROM daily_totals WHERE day = ?");
   const addToTotal = db.prepare(`
-    INSERT INTO daily_totals (day, stored, over_source, over_total)
-      VALUES (:day, :stored, :over_source, :over_total)
+    INSERT INTO daily_totals (day, stored, over_source, over_total, over_usage)
+      VALUES (:day, :stored, :over_source, :over_total, :over_usage)
     ON CONFLICT (day) DO UPDATE SET
       stored = stored + excluded.stored,
       over_source = over_source + excluded.over_source,
-      over_total = over_total + excluded.over_total
+      over_total = over_total + excluded.over_total,
+      over_usage = over_usage + excluded.over_usage
   `);
+
+  /** 使い具合が線を超えていて、生の記録をためずに数えるだけにしているか。 */
+  let rawStopped = false;
+  /** 最後に使い具合を測ってから受け取った記録の件数。最初の記録で測るよう、はじめは間隔いっぱいにしておく */
+  let sinceCheck = usageCheckEvery;
+  /**
+   * usageCheckEvery 件ごとに使い具合を測り直し、線を超えたか下がったかを覚える。
+   * 引っ越しで古い記録が消えて下がれば、次に測ったときに、またためるようになる。
+   */
+  function checkUsage(): void {
+    if (sinceCheck++ < usageCheckEvery) return;
+    sinceCheck = 1;
+    // -wal の大きさは足さない。書き込みが失敗する上限（max_page_count）は本体のページの数だけを押さえ、
+    // -wal は上限の外にあるうえ、チェックポイントのあとも一番大きかったときの大きさ（64 MiB まで）のまま使い回されるので、
+    // 足すと、満杯に近いかどうかと関係なく線を超えてしまうことがある
+    const { ratio } = measureUsage(db, maxBytes, 0);
+    const stopped = ratio >= rawStopRatio;
+    if (stopped !== rawStopped) {
+      const percent = `${(ratio * 100).toFixed(1)}%`;
+      warn(
+        stopped
+          ? `記録の DB の使い具合が ${percent} になったので、生の記録はためずに数えるだけにします`
+          : `記録の DB の使い具合が ${percent} に下がったので、生の記録をまたためます`,
+      );
+    }
+    rawStopped = stopped;
+  }
   // 記録は消さないので、最後の番号がそのまま件数になる。count(*) と違って表を端から数えない
   const count = db.prepare("SELECT coalesce(max(id), 0) AS n FROM attacks");
 
@@ -190,21 +244,26 @@ export function openStore(
       // 件数を確かめてから、記録と集計表に書くまでを、ひとまとまりにする（途中で失敗したら、どれも書かない）
       db.exec("BEGIN IMMEDIATE");
       try {
+        checkUsage();
         const row = getDay.get(key, day) as { stored: number } | undefined;
         const total = getTotal.get(day) as { stored: number } | undefined;
-        // 同じ送り元の上限を先に見る（両方に届いていたら、送り元の上限で数えたことにする）
-        const over: "source" | "total" | null =
+        // 同じ送り元の上限・1 日の総数の上限・使い具合の線の順に見る（どれかに届いていたら、最初に届いたもので数える）。
+        // over_usage が、ほかの上限が無くてもためられなかった（DB が満杯に近かったせいで落とした）件数になるようにする
+        const over: "source" | "total" | "usage" | null =
           (row?.stored ?? 0) >= perSourceDailyLimit
             ? "source"
             : (total?.stored ?? 0) >= dailyStoredLimit
               ? "total"
-              : null;
+              : rawStopped
+                ? "usage"
+                : null;
         const result: InsertResult = over === null ? "stored" : "counted";
         addToTotal.run({
           day,
           stored: over === null ? 1 : 0,
           over_source: over === "source" ? 1 : 0,
           over_total: over === "total" ? 1 : 0,
+          over_usage: over === "usage" ? 1 : 0,
         });
         const entry = {
           trap,
@@ -263,4 +322,23 @@ export function openStore(
       db.close();
     },
   };
+}
+
+/**
+ * 前からある DB の表に、あとから足した列が無ければ足す。
+ * @param db 記録の DB
+ * @param table 表の名前
+ * @param added 足した列の名前と型
+ */
+function addMissingColumns(
+  db: DatabaseSync,
+  table: string,
+  added: readonly (readonly [string, string])[],
+): void {
+  const columns = new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, type] of added) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
 }
