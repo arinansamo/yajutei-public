@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "./app.ts";
-import { openStore, type Store } from "./store.ts";
+import { openStore, type Store, type StoreOptions } from "./store.ts";
 
 const record = {
   trap: "ssh-shell",
@@ -14,8 +14,8 @@ const record = {
 
 const stores: Store[] = [];
 /** メモリの上だけの SQLite で記録係を作る。 */
-function setup(maxBytes?: number) {
-  const store = openStore(":memory:", maxBytes);
+function setup(options?: StoreOptions) {
+  const store = openStore(":memory:", options);
   stores.push(store);
   return { store, app: createApp(store) };
 }
@@ -72,11 +72,55 @@ describe("POST /records", () => {
   });
 
   it("ファイルの大きさの上限に達したら、落ちずに 507 を返す", async () => {
-    const { app } = setup(64 * 1024);
+    const { app } = setup({ maxBytes: 64 * 1024 });
     const statuses = new Set<number>();
     for (let i = 0; i < 400; i++) statuses.add((await post(app, record)).status);
     expect(statuses).toEqual(new Set([201, 507]));
     expect((await app.request("/health")).status).toBe(200);
+  });
+});
+
+describe("同じ送り元の 1 日の上限", () => {
+  /** 送り元と日を変えた記録。 */
+  const from = (sourceIp: string, day = "2026-11-29") => ({
+    ...record,
+    sourceIp,
+    startedAt: `${day}T01:00:00Z`,
+    endedAt: `${day}T01:05:00Z`,
+  });
+
+  it("上限までは中身ごとため、超えた分は 202 で件数だけ数える", async () => {
+    const { store, app } = setup({ perSourceDailyLimit: 3 });
+    const statuses = [];
+    for (let i = 0; i < 5; i++) statuses.push((await post(app, from("198.51.100.7"))).status);
+    expect(statuses).toEqual([201, 201, 201, 202, 202]);
+    expect(store.count()).toBe(3);
+    // 上限を超えた 2 件も、送り元と日ごとの件数には残る
+    expect(store.sourceDay("198.51.100.7", "2026-11-29")).toEqual({ stored: 3, counted: 2 });
+    expect(store.sourceDay("198.51.100.7", "2026-11-30")).toEqual({ stored: 0, counted: 0 });
+  });
+
+  it("ほかの送り元は、上限に達した送り元がいてもためる", async () => {
+    const { store, app } = setup({ perSourceDailyLimit: 1 });
+    await post(app, from("198.51.100.7"));
+    expect((await post(app, from("198.51.100.7"))).status).toBe(202);
+    expect((await post(app, from("203.0.113.9"))).status).toBe(201);
+    expect(store.count()).toBe(2);
+  });
+
+  it("日が変わると、また上限までためる", async () => {
+    const { app } = setup({ perSourceDailyLimit: 1 });
+    await post(app, from("198.51.100.7", "2026-11-29"));
+    expect((await post(app, from("198.51.100.7", "2026-11-29"))).status).toBe(202);
+    expect((await post(app, from("198.51.100.7", "2026-11-30"))).status).toBe(201);
+  });
+
+  it("IPv6 は、同じ /64 の中ならアドレスを変えても同じ送り元として数える", async () => {
+    const { store, app } = setup({ perSourceDailyLimit: 1 });
+    await post(app, from("2001:db8:0:1::1"));
+    expect((await post(app, from("2001:db8:0:1::2"))).status).toBe(202);
+    expect((await post(app, from("2001:db8:0:2::1"))).status).toBe(201);
+    expect(store.sourceDay("2001:db8:0:1::ffff", "2026-11-29")).toEqual({ stored: 1, counted: 1 });
   });
 });
 

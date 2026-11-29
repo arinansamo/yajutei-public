@@ -6,8 +6,11 @@ import { openStore } from "./store.ts";
 // 既定の置き場所は、起動した場所によらず apps/recorder/data/ にする
 const dbPath =
   process.env.DB_PATH || fileURLToPath(new URL("../data/attacks.sqlite", import.meta.url));
+// DB の大きさの上限（バイト）。既定は 1 GiB
 const maxBytes = Number(process.env.DB_MAX_BYTES) || undefined;
-const store = openStore(dbPath, maxBytes);
+// 同じ送り元の記録を、1 日に中身ごとためる件数。既定は 10,000 件
+const perSourceDailyLimit = Number(process.env.PER_SOURCE_DAILY_LIMIT) || undefined;
+const store = openStore(dbPath, { maxBytes, perSourceDailyLimit });
 const app = createApp(store);
 
 // 既定は手元だけで待ち受ける。記録係は世界に開かない

@@ -67,6 +67,11 @@ services:
     build:
       <<: *build
       target: recorder
+    environment:
+      # DB の大きさの上限は 10 GiB（10 × 1024³ バイト）。ディスクが埋まって Ubuntu ごと止まらないように、ディスクより十分小さくする
+      DB_MAX_BYTES: "10737418240"
+      # 同じ送り元（IPv6 は /64）の記録を、1 日に中身ごとためる件数。超えた分は件数だけ数える
+      PER_SOURCE_DAILY_LIMIT: "10000"
     volumes:
       - recorder-data:/data
     networks: [back]

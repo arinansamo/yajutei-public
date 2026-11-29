@@ -1,7 +1,7 @@
 import { AttackRecordSchema, TRAP_KINDS } from "@yajutei/shared";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import type { Store } from "./store.ts";
+import type { InsertResult, Store } from "./store.ts";
 
 /** 記録1件の本文の大きさの上限。記録の項目の上限から見て、十分に余裕がある大きさ。 */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -41,8 +41,9 @@ export function createApp(store: Store): Hono {
         }));
         return c.json({ ok: false, issues }, 400);
       }
+      let result: InsertResult;
       try {
-        store.insert(parsed.data);
+        result = store.insert(parsed.data);
       } catch (error) {
         // ファイルの大きさの上限に達したときは、記録係を落とさずに「いっぱい」と返す
         if (error instanceof Error && /SQLITE_FULL|database or disk is full/.test(error.message)) {
@@ -53,7 +54,10 @@ export function createApp(store: Store): Hono {
         }
         throw error;
       }
-      return c.json({ ok: true }, 201);
+      // 同じ送り元が 1 日の上限を超えていたら、中身はためずに件数だけ数えたことを 202 で知らせる
+      return result === "stored"
+        ? c.json({ ok: true }, 201)
+        : c.json({ ok: true, stored: false }, 202);
     },
   );
 
