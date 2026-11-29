@@ -1,0 +1,17 @@
+# issue 本文の「当てはまるもの」チェックボックス（order-wish.md / order-bug.md）を拾って貼る
+"UA-PC":
+  - '\[[xX]\] \*\*UA-PC\*\*'
+"UA-SP":
+  - '\[[xX]\] \*\*UA-SP\*\*'
+"data":
+  - '\[[xX]\] \*\*data\*\*'
+"UIUX":
+  - '\[[xX]\] \*\*UIUX\*\*'
+"infrastructure":
+  - '\[[xX]\] \*\*infrastructure\*\*'
+"safety":
+  - '\[[xX]\] \*\*safety\*\*'
+"tooling":
+  - '\[[xX]\] \*\*tooling\*\*'
+"refactor":
+  - '\[[xX]\] \*\*refactor\*\*'

@@ -1,0 +1,2 @@
+# 動かす先は Linux のサーバー。Windows で書いても改行は LF にそろえる
+* text=auto eol=lf

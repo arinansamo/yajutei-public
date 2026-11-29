@@ -1,0 +1,23 @@
+name: Labeler
+
+# issue 専用。PR の札は gh pr create --label で直接貼る——本文に欄の無い PR へ
+# sync-labels を当てると「マッチ無し＝全部剥がす」ため、ここでは見ない。
+on:
+  issues:
+    types: [opened, edited]
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      # labeler は checkout せず API で labeler.yml を読むため、これが無いと 403 で落ちる
+      contents: read
+    steps:
+      - uses: github/issue-labeler@c1b0f9f52a63158c4adc09425e858e87b32e9685 # v3.4
+        with:
+          repo-token: "${{ secrets.GITHUB_TOKEN }}"
+          configuration-path: .github/labeler.yml
+          enable-versioned-regex: 0
+          sync-labels: 1

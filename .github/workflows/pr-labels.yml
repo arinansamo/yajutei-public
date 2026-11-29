@@ -1,0 +1,65 @@
+name: PR labels
+
+# 札のチェックリストを bot のコメントとして配り、印とラベルを双方向に同期する。
+# 本文に置かないのは、本文（最初のコメント）のタスクリストだけが
+# 「x of y tasks」と数えられ、やり残しに見えるため。コメントの箱は数えられない。
+#
+# 真実はラベル欄。起票側は gh pr create --label で直接貼り、コメントは
+# 「後から人が直す操作盤」——mirror がラベルを箱へ写し、sync が箱をラベルへ写す。
+# bot 自身のコメント更新は GITHUB_TOKEN の仕様で workflow を再発火させないので、
+# mirror → sync のループは構造的に起きない。
+#
+# 中身は .github/scripts/ の .ts（YAML 内の文字列に書くと lint・型検査の網から漏れる。
+# 読み込みが dynamic import なのは、リポが ESM で runner も node24＝型剥がしが素で効くため）。
+
+on:
+  pull_request:
+    types: [opened, labeled, unlabeled]
+  issue_comment:
+    types: [edited]
+
+permissions:
+  pull-requests: write
+  issues: write
+  contents: read
+
+jobs:
+  mirror:
+    if: github.event_name == 'pull_request'
+    # gh pr create --label は opened と labeled を同時に起こす。同時に走ると
+    # どれもコメントが無いと見て各々投稿し、操作盤が PR に何枚も並ぶ。
+    # 直列にすれば防げるので cancel-in-progress は false。true にすると走っている1本まで
+    # 畳み、同一秒に着いたときは生き残りが最新とは限らず、PR の丸印が赤くなる。
+    concurrency:
+      group: pr-labels-mirror-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { pathToFileURL } = require("node:url");
+            const url = pathToFileURL(`${process.cwd()}/.github/scripts/pr-labels-mirror.ts`).href;
+            const { default: mirror } = await import(url);
+            await mirror({ github, context });
+
+  sync:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '<!-- pr-labels -->')
+    # 印を続けて付け外しされたとき、古い実行がラベルを巻き戻さないように直列化する。
+    concurrency:
+      group: pr-labels-sync-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { pathToFileURL } = require("node:url");
+            const url = pathToFileURL(`${process.cwd()}/.github/scripts/pr-labels-sync.ts`).href;
+            const { default: sync } = await import(url);
+            await sync({ github, context });
