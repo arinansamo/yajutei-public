@@ -3,7 +3,19 @@ import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
 import type { Reporter } from "../recorder-client.ts";
+import {
+  AUTH_COOKIE,
+  dashboardPage,
+  hasAuthCookie,
+  isMagicLogin,
+  otherAdminPage,
+  parsePaged,
+  postsPage,
+  savedPage,
+  usersPage,
+} from "./admin.ts";
 import { captchaBlock, captchaFailure, nextStage, parseStage } from "./captcha.ts";
+import { FAKE_ENV, FAKE_WP_CONFIG } from "./leaked-config.ts";
 import {
   firstRowId,
   LEAKED_LIST_PATHS,
@@ -52,6 +64,10 @@ export type WordpressTrapOptions = {
   stopSignal?: AbortSignal;
   /** 画像認証の画像を崩すための乱数（テストでは差し替える） */
   captchaRandom?: () => number;
+  /** 偽の管理画面のページを開くたびの待ち時間（ミリ秒）。順に繰り返す（テストでは短くする） */
+  adminDelaysMs?: readonly number[];
+  /** 偽の管理画面で同時に待たせる数の上限。超えたら待たせずに返す */
+  maxAdminWaiting?: number;
 };
 
 /**
@@ -103,7 +119,25 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   } = options.leakedList ?? {};
   // 空の一覧だと待たずに書き続けてしまうので、既定に戻す
   const intervalsMs = givenIntervalsMs.length > 0 ? givenIntervalsMs : ROW_INTERVALS_MS;
-  const { stopSignal, captchaRandom = Math.random } = options;
+  const {
+    stopSignal,
+    captchaRandom = Math.random,
+    adminDelaysMs = [810, 1919],
+    maxAdminWaiting = 500,
+  } = options;
+  let adminWaiting = 0;
+  let adminVisits = 0;
+  /** 偽の管理画面を開くたびに少し待たせる。待たせる数が上限を超えたら待たせない */
+  const adminDelay = async () => {
+    if (adminWaiting >= maxAdminWaiting || adminDelaysMs.length === 0) return;
+    adminWaiting++;
+    const ms = adminDelaysMs[adminVisits++ % adminDelaysMs.length] ?? 0;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    } finally {
+      adminWaiting--;
+    }
+  };
   let activeStreams = 0;
   const app = new Hono<{ Variables: Variables }>();
 
@@ -148,6 +182,9 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   app.get("/", (c) => c.html(homePage()));
   app.get("/readme.html", (c) => c.html(readmePage()));
   app.get("/robots.txt", (c) => c.text(ROBOTS_TXT));
+  // ボットがよく漁る設定ファイル。偽の鍵として、ログインしたふりの合言葉をわざと漏らす
+  app.get("/.env", (c) => c.text(FAKE_ENV));
+  app.get("/wp-config.php.bak", (c) => c.text(FAKE_WP_CONFIG));
   // ログイン画面の見た目。これが無いと、人がのぞいたときに飾りの無い HTML が出て怪しまれる
   app.get("/wp-admin/css/login.min.css", (c) => {
     c.header("Content-Type", "text/css; charset=UTF-8");
@@ -182,8 +219,42 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
       username: clip(username, LIMITS.short),
       password: clip(password, LIMITS.short),
     });
+    // 合言葉のときだけ、本物の WordPress と同じくログインの Cookie を渡して管理画面へ送る（ふりだけ）
+    if (isMagicLogin(username, password)) {
+      c.header(
+        "Set-Cookie",
+        `${AUTH_COOKIE}=${encodeURIComponent(username)}%7C1919810; path=/; HttpOnly`,
+      );
+      return c.redirect("/wp-admin/", 302);
+    }
     // 本物の WordPress と同じく、失敗しても 200 でログイン画面を返す
     return c.html(loginPage({ error: loginError(username), username }));
+  });
+
+  // ログインしたふりの Cookie があれば、偽の管理画面を見せる。どのページも少し待たせる
+  app.get("/wp-admin/*", async (c, next) => {
+    if (!hasAuthCookie(c.req.header("cookie"))) return next();
+    const path = new URL(c.req.url).pathname;
+    // 本物と同じく、末尾のスラッシュが無い /wp-admin はダッシュボードへ送る
+    if (path === "/wp-admin") return c.redirect("/wp-admin/", 301);
+    await adminDelay();
+    const paged = parsePaged(c.req.query("paged"));
+    if (path === "/wp-admin/" || path === "/wp-admin/index.php") return c.html(dashboardPage());
+    if (path === "/wp-admin/edit.php") return c.html(postsPage(paged));
+    if (path === "/wp-admin/users.php") return c.html(usersPage(paged));
+    return c.html(otherAdminPage());
+  });
+  // 保存などの操作は、何もせずにうまくいったふりをする（ファイルも受け取らない）
+  app.post("/wp-admin/*", async (c) => {
+    // ログインしたふりの Cookie が無ければ、本物と同じくログイン画面へ送る
+    if (!hasAuthCookie(c.req.header("cookie"))) {
+      return c.redirect(
+        `/wp-login.php?redirect_to=${encodeURIComponent(new URL(c.req.url).pathname)}&reauth=1`,
+        302,
+      );
+    }
+    await adminDelay();
+    return c.html(savedPage());
   });
 
   // 管理画面は、ログインしていないのでログイン画面へ送る

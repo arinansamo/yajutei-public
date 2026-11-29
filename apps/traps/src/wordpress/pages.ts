@@ -69,6 +69,7 @@ ${errorBox}
 <input type="password" name="pwd" id="user_pass" class="input password-input" value="" size="20" autocomplete="current-password" />
 </div>
 </div>
+<!-- メモ: 管理画面は yaju / 114514（あとで変える） -->
 <p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever" /> <label for="rememberme">ログイン状態を保存する（保存するとは言ってない）</label></p>
 <p class="submit">
 <input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="ログイン" />
