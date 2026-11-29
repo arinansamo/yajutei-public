@@ -86,8 +86,20 @@ export function nextStage(stage: number): number {
   return (stage + 1) % STAGES.length;
 }
 
-/** 読みにくい文字を外した、画像に描く文字。 */
-const CAPTCHA_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** 画像に描く言葉。出すたびにこの中から 1 つ選ぶ。正しく読めても通らないのは変わらない。 */
+export const CAPTCHA_WORDS = [
+  "YJSNPI",
+  "114514",
+  "1919810",
+  "364364",
+  "KBTIT",
+  "TNOK",
+  "MUR",
+  "KMR",
+  "TDN",
+  "YAJU",
+  "810",
+] as const;
 
 /**
  * 崩した文字の画像を SVG で作る。
@@ -97,9 +109,12 @@ const CAPTCHA_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
  */
 export function captchaImage(noise: number, random: () => number): string {
   const between = (from: number, to: number) => from + random() * (to - from);
-  const letters = Array.from({ length: 6 }, (_, i) => {
-    const char = CAPTCHA_CHARS[Math.floor(random() * CAPTCHA_CHARS.length)] as string;
-    const x = 18 + i * 28 + between(-4, 4);
+  const word = CAPTCHA_WORDS[Math.floor(random() * CAPTCHA_WORDS.length)] as string;
+  // 文字数が多いほど詰めて、幅 200 に収める
+  const step = Math.min(28, 168 / word.length);
+  const start = 100 - (step * (word.length - 1)) / 2 - 8;
+  const letters = [...word].map((char, i) => {
+    const x = start + i * step + between(-3, 3);
     const y = 38 + between(-6, 6) * noise;
     const rotate = between(-25, 25) * noise;
     return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" transform="rotate(${rotate.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)})" font-size="${(26 + between(-4, 6)).toFixed(0)}" font-family="serif">${char}</text>`;

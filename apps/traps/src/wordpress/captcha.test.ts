@@ -1,7 +1,7 @@
 import type { AttackRecord } from "@yajutei/shared";
 import { describe, expect, it } from "vitest";
 import { createWordpressTrap } from "./app.ts";
-import { captchaImage, nextStage, parseStage, STAGES } from "./captcha.ts";
+import { CAPTCHA_WORDS, captchaImage, nextStage, parseStage, STAGES } from "./captcha.ts";
 
 /** 画像認証のある罠と、送られた記録をためる場所を作る。 */
 function setup() {
@@ -124,5 +124,36 @@ describe("決して通らない画像認証", () => {
     const svg = captchaImage(3, () => 0.3);
     expect(svg.startsWith("<svg")).toBe(true);
     expect(svg).not.toMatch(/href=|src=|<script/);
+  });
+});
+
+describe("崩した文字の画像", () => {
+  it("決めた言葉のどれかを、そのまま描く", () => {
+    for (let seed = 0; seed < 50; seed++) {
+      let n = seed;
+      const random = () => {
+        n = (n * 9301 + 49297) % 233280;
+        return n / 233280;
+      };
+      const svg = captchaImage(3, random);
+      const drawn = [...svg.matchAll(/<text [^>]*>([^<])<\/text>/g)].map((m) => m[1]).join("");
+      expect(CAPTCHA_WORDS).toContain(drawn);
+    }
+  });
+
+  it("いちばん長い言葉でも、文字の位置が画像の幅に収まる", () => {
+    const longest = CAPTCHA_WORDS.reduce((a, b) => (b.length > a.length ? b : a));
+    // 最初の 1 回でいちばん長い言葉を選ばせ、あとは揺れがいちばん右へ寄る値を返す
+    let calls = 0;
+    const random = () =>
+      calls++ === 0 ? (CAPTCHA_WORDS.indexOf(longest) + 0.5) / CAPTCHA_WORDS.length : 0.999;
+    const svg = captchaImage(1, random);
+    const xs = [...svg.matchAll(/<text x="([\d.-]+)"/g)].map((m) => Number(m[1]));
+    expect(xs).toHaveLength(longest.length);
+    for (const x of xs) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      // 文字の左端が 185 までなら、いちばん大きい文字（32px の幅 15px ほど）でも幅 200 からはみ出さない
+      expect(x).toBeLessThanOrEqual(185);
+    }
   });
 });
