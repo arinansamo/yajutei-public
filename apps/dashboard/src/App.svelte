@@ -94,7 +94,7 @@ async function load(first: boolean): Promise<number | null> {
     const summary = await fetchSummary();
     loadError = null;
     if (summary === null) {
-      loadError = "まだ来客なし。アイスティーを冷やして待ちましょう";
+      loadError = "まだ来客なし";
       return first ? 0 : null;
     }
     stats = summary.stats;

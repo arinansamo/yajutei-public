@@ -41,7 +41,7 @@ function what(visit: Visit): string {
     >
   </h2>
   {#if visits.length === 0}
-    <p class="sub">まだ来客なし。アイスティーを冷やして待ちましょう</p>
+    <p class="sub">まだ来客なし</p>
   {:else}
     <ol aria-live="off">
       {#each visits as visit (visit.id)}

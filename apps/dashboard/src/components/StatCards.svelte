@@ -72,7 +72,7 @@ function tierRatio(tier: TierUsage): number {
     <span class="num">{formatCount(stats.countries)}</span>
   </div>
   <div class="card">
-    <span class="k">奪った時間（迫真）</span>
+    <span class="k">奪った時間</span>
     <span class="num small">{formatHeldTotal(stats.heldMs)}</span>
   </div>
   <div class="card">

@@ -7,7 +7,7 @@ let { logins }: { logins: LoginRank[] } = $props();
 </script>
 
 <section class="panel" aria-labelledby="login-ranking">
-  <h2 id="login-ranking">試されたログインの番付（見ろよ見ろよ）</h2>
+  <h2 id="login-ranking">試されたログインの番付</h2>
   {#if logins.length === 0}
     <p class="sub">まだログインを試した客はいません</p>
   {:else}
