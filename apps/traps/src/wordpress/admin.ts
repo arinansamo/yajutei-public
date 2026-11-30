@@ -5,6 +5,7 @@
  * 一覧は次のページへのリンクが終わらずに続く（迷路）。
  */
 import { fakePerson } from "../fake-data.ts";
+import { COLORS } from "./colors.ts";
 import { escapeHtml, SITE_NAME } from "./pages.ts";
 
 /** ログインしたふりをさせる合言葉のユーザー名。 */
@@ -40,16 +41,16 @@ export function hasAuthCookie(cookieHeader: string | undefined): boolean {
 const PER_PAGE = 20;
 
 /** 管理画面の見た目。本物の管理画面（左の黒い帯、灰色の背景）に似せる。 */
-const ADMIN_CSS = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px;background:#f0f0f1;color:#3c434a}
-#adminmenu{position:fixed;top:32px;bottom:0;left:0;width:160px;background:#1d2327;margin:0;padding:0;list-style:none}
-#adminmenu a{display:block;color:#f0f0f1;padding:8px 12px;text-decoration:none}#adminmenu a:hover{background:#2271b1}
-#wpadminbar{position:fixed;top:0;left:0;right:0;height:32px;background:#1d2327;color:#f0f0f1;line-height:32px;padding:0 12px}
+const ADMIN_CSS = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px;background:${COLORS.white};color:${COLORS.purple}}
+#adminmenu{position:fixed;top:32px;bottom:0;left:0;width:160px;background:${COLORS.purple};margin:0;padding:0;list-style:none}
+#adminmenu a{display:block;color:${COLORS.white};padding:8px 12px;text-decoration:none}#adminmenu a:hover{background:${COLORS.brown};color:#fff}
+#wpadminbar{position:fixed;top:0;left:0;right:0;height:32px;background:${COLORS.purple};color:${COLORS.white};border-bottom:3px solid ${COLORS.brown};line-height:32px;padding:0 12px}
 #wpcontent{margin-left:160px;padding:52px 20px 20px}
-h1{font-size:23px;font-weight:400}.card{background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:12px 0;max-width:520px}
-table.widefat{background:#fff;border:1px solid #c3c4c7;border-collapse:collapse;width:100%}
-.widefat td,.widefat th{padding:8px 10px;border-bottom:1px solid #f0f0f1;text-align:left}
+h1{font-size:23px;font-weight:400}.card{background:#fff;border:1px solid ${COLORS.green};padding:12px 16px;margin:12px 0;max-width:520px}
+table.widefat{background:#fff;border:1px solid ${COLORS.green};border-collapse:collapse;width:100%}
+.widefat td,.widefat th{padding:8px 10px;border-bottom:1px solid ${COLORS.white};text-align:left}
 .tablenav{margin:8px 0}.tablenav a{margin-left:8px}
-.notice-success{background:#fff;border-left:4px solid #00a32a;padding:8px 12px;margin:12px 0}`;
+.notice-success{background:#fff;border-left:4px solid ${COLORS.green};padding:8px 12px;margin:12px 0}`;
 
 /** 管理画面の枠。 */
 function layout(title: string, body: string): string {

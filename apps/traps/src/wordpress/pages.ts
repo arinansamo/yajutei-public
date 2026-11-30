@@ -7,6 +7,7 @@
  * ユーザー名、名乗る nginx の版）。ボットのログインの手順にかかわるところ（ログイン画面の失敗の知らせ、
  * XML-RPC の応答）だけは、本物の文言のままにする。
  */
+import { COLORS } from "./colors.ts";
 
 /** サイトの名前。 */
 export const SITE_NAME = "野獣邸";
@@ -146,15 +147,17 @@ const POSTS: readonly {
 ];
 
 /** トップページの見た目。ありふれたブログのテーマに似せる。 */
-const BLOG_CSS = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;color:#28303d;background:#d1e4dd;line-height:1.7}
+const BLOG_CSS = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;color:${COLORS.purple};background:${COLORS.white};line-height:1.7}
 .site{max-width:1040px;margin:0 auto;padding:40px 24px;display:grid;grid-template-columns:1fr 280px;gap:48px}
-header.site-header{grid-column:1/-1;border-bottom:3px solid #28303d;padding-bottom:16px}
+header.site-header{grid-column:1/-1;border-bottom:3px solid ${COLORS.brown};padding-bottom:16px}
 .site-title{margin:0;font-size:2rem}.site-title a{color:inherit;text-decoration:none}
 .site-description{margin:4px 0 0;font-size:.95rem}
 article.post{margin-bottom:56px}.entry-title{font-size:1.6rem;margin:0 0 4px}.entry-title a{color:inherit}
-.entry-meta{font-size:.85rem;color:#39414d}
-aside h2{font-size:1rem;border-bottom:1px solid #28303d}aside ul{padding-left:1.2em}
-footer.site-footer{grid-column:1/-1;font-size:.85rem;border-top:1px solid #28303d;padding-top:16px}`;
+.entry-meta{font-size:.85rem;color:${COLORS.purple}}
+aside h2{font-size:1rem;border-bottom:2px solid ${COLORS.brown}}aside ul{padding-left:1.2em}
+footer.site-footer{grid-column:1/-1;font-size:.85rem;border-top:1px solid ${COLORS.green};padding-top:16px}
+a{color:${COLORS.purple};text-decoration-color:${COLORS.brown};text-decoration-thickness:2px}a:hover{background:${COLORS.brown};color:#fff}
+aside{background:${COLORS.green};padding:16px 20px;align-self:start}`;
 
 /** トップページ。 */
 export function homePage(): string {
