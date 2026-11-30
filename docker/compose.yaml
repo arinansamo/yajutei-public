@@ -63,6 +63,11 @@ services:
     depends_on:
       traps:
         condition: service_started
+    # ふだんは 6 MB ほど（測った値）。時間稼ぎの枠が全部埋まっても、つながり 1 本あたりの溜め置き（nginx.conf で 4k ずつ）は
+    # 1024 本 × 2 方向で 8 MB ほどの見込みなので、十分な余裕を持たせる。超えそうなら罠ではなくこの箱が止まり、サーバーは守られる
+    mem_limit: 64m
+    # nginx の働き手は 2 つ（nginx.conf の worker_processes）。親と合わせて 3 つに、余裕を持たせる
+    pids_limit: 16
 
   traps:
     <<: *hardened

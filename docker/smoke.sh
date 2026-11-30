@@ -176,6 +176,36 @@ else
   fail "Telnet の時間稼ぎ（$TELNET 番）につながらない"
 fi
 
+# 7d. 同じ送り元から同時につなげるのは、時間稼ぎごとに 16 本まで。17 本目は入口が罠に渡さずに切る
+# 引数: 名前、番号、最初に届くものの長さ（Telnet は「\r\nlogin: 」の 9 バイト、SSH は語録の 1 行目の先頭 1 バイト）
+check_per_source_limit() {
+  local name=$1 port=$2 first=$3 fds=() fd over reached=0
+  for _ in $(seq 1 16); do
+    exec {fd}<>"/dev/tcp/127.0.0.1/$port" || break
+    fds+=("$fd")
+    if IFS= read -r -t 15 -N "$first" _ <&"$fd"; then reached=$((reached + 1)); fi
+  done
+  if [ "$reached" = 16 ]; then
+    pass "$name の時間稼ぎは、同じ送り元から 16 本までは相手をする"
+  else
+    fail "$name の時間稼ぎで、同じ送り元の 16 本のうち $reached 本にしか届かない"
+  fi
+  # 17 本目: 罠につながれば最初のものがすぐ届くので、5 秒待っても何も届かなければ、入口で切られている
+  if exec {over}<>"/dev/tcp/127.0.0.1/$port"; then
+    if IFS= read -r -t 5 -N 1 _ <&"$over"; then
+      fail "$name の時間稼ぎで、同じ送り元の 17 本目も相手をしてしまう"
+    else
+      pass "$name の時間稼ぎで、同じ送り元の 17 本目は切られる"
+    fi
+    exec {over}>&-
+  else
+    pass "$name の時間稼ぎで、同じ送り元の 17 本目は切られる"
+  fi
+  for fd in "${fds[@]}"; do exec {fd}>&-; done
+}
+check_per_source_limit Telnet "$TELNET" 9
+check_per_source_limit SSH "$TARPIT" 1
+
 # 8. 来客名簿の箱が、トップ（/）で来客の地球儀の組み立て済みのページと、読むだけの口と、LIVE の口（SSE）を配る。外へは出られない
 VIEWER="http://127.0.0.1:${VIEWER_PORT:-3000}"
 globe_headers=$(curl -s -m 10 -D - -o /tmp/globe.html "$VIEWER/")
