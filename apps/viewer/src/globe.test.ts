@@ -8,13 +8,7 @@ import { createViewerApp, parseEventId, VIEWER_CSP } from "./app.ts";
 import { readAsset } from "./assets.ts";
 import { type BucketUsage, type BucketUsageState, parseBucketUsage } from "./bucket.ts";
 import { createGlobeFeed, type GlobeEvent } from "./feed.ts";
-import {
-  type GlobeSummary,
-  jstDayRange,
-  maskSource,
-  readGlobePlace,
-  readGlobeSummary,
-} from "./globe.ts";
+import { type GlobeSummary, jstDayRange, readGlobePlace, readGlobeSummary } from "./globe.ts";
 
 /** 今の時刻。日本時間で 2026-11-29 12:00（UTC の 03 時）。 */
 const NOW = new Date("2026-11-29T03:00:00.000Z");
@@ -143,18 +137,8 @@ const ROWS: Row[] = [
   { trap: "ssh-tarpit", startedAt: "2026-11-29T02:10:00.000Z", heldMs: 10, sourceIp: "192.0.2.4" },
 ];
 
-describe("送り元を伏せる", () => {
-  it("IPv4 は前の 2 つ、IPv6 は前の 2 組だけ残す", () => {
-    expect(maskSource("203.0.113.1")).toBe("203.0.•••.•••");
-    expect(maskSource("2001:db8:0:1::5")).toBe("2001:db8:•••");
-    expect(maskSource("2001:db8:0:1::/64")).toBe("2001:db8:•••");
-    expect(maskSource("::1")).toBe("0:0:•••");
-    expect(maskSource("not-an-ip")).toBe("•••");
-  });
-});
-
 describe("来客の地球儀の、初めに読む分", () => {
-  it("基本の数字・国と都市ごとの件数と緯度経度・番付・新しい来客・今日一番長く捕まった客を、送り元を伏せて渡す", async () => {
+  it("基本の数字・国と都市ごとの件数と緯度経度・番付・新しい来客・今日一番長く捕まった客を、送り元を伏せずに渡す", async () => {
     const { reader } = setupDb(ROWS);
     const usage = { usedBytes: 1024, maxBytes: 4096 };
     const res = await createViewerApp({
@@ -206,7 +190,7 @@ describe("来客の地球儀の、初めに読む分", () => {
     ]);
     expect(summary.recent[2]).toMatchObject({
       id: 2,
-      source: "203.0.•••.•••",
+      source: "203.0.113.1",
       country: "US",
       city: "シアトル",
       method: "GET",
@@ -216,11 +200,9 @@ describe("来客の地球儀の、初めに読む分", () => {
       label: "下見",
       repeatCount: 3,
     });
-    // 本当の送り元は、どこにも入っていない
-    expect(JSON.stringify(summary)).not.toMatch(/203\.0\.113\.1|198\.51\.100\.2|2001:db8:0:1::5/);
     expect(summary.todaysLongest).toMatchObject({
       startedAt: "2026-11-29T02:00:00.000Z",
-      source: "2001:db8:•••",
+      source: "2001:db8:0:1::5",
       heldMs: 300_000,
     });
     expect(summary.lastId).toBe(5);
@@ -236,6 +218,8 @@ describe("来客の地球儀の、初めに読む分", () => {
     expect(summary?.recent).toHaveLength(4);
     expect(summary?.todaysLongest).toMatchObject({ startedAt: "2026-11-29T00:30:00.000Z" });
     expect(summary?.stats.usage).toBeNull();
+    // 送り元は伏せずに渡すので、除ける送り元の IP アドレスがどこにも出ていないことも確かめる
+    expect(JSON.stringify(summary)).not.toContain("2001:db8:0:1::5");
   });
 
   it("今日まだ来客がいなければ、今日一番長く捕まった客は null", () => {
@@ -315,7 +299,7 @@ describe("都市の点の場所", () => {
 });
 
 describe("国や都市の詳しい中身", () => {
-  it("国全体は集計表から、送り元を伏せて渡す", async () => {
+  it("国全体は集計表から、送り元を伏せずに渡す（IPv6 は /64 ごと）", async () => {
     const { reader } = setupDb(ROWS);
     const res = await createViewerApp({ openDb: () => reader }).request("/api/place?country=JP");
     expect(await res.json()).toEqual({
@@ -327,8 +311,8 @@ describe("国や都市の詳しい中身", () => {
       sources: 2,
       longestHeldMs: 600_000,
       topSources: [
-        { source: "198.51.•••.•••", count: 1 },
-        { source: "2001:db8:•••", count: 1 },
+        { source: "198.51.100.2", count: 1 },
+        { source: "2001:db8:0:1::/64", count: 1 },
       ],
     });
   });
@@ -353,8 +337,8 @@ describe("国や都市の詳しい中身", () => {
       sources: 2,
       longestHeldMs: 1500,
       topSources: [
-        { source: "203.0.•••.•••", count: 4 },
-        { source: "203.0.•••.•••", count: 1 },
+        { source: "203.0.113.1", count: 4 },
+        { source: "203.0.113.9", count: 1 },
       ],
     });
     // 除ける送り元は、生の記録から読む分に出さない
@@ -426,7 +410,7 @@ describe("LIVE の出来事", () => {
       {
         type: "visit",
         added: 1,
-        visit: { id: 6, source: "203.0.•••.•••", path: "/.env", label: "攻撃" },
+        visit: { id: 6, source: "203.0.113.50", path: "/.env", label: "攻撃" },
       },
       { type: "stats", stats: { total: 8 } },
     ]);
@@ -579,9 +563,8 @@ describe("LIVE の出来事", () => {
     const text = await readUntil(res, "event: visit");
     expect(text).toContain("retry: 5000");
     expect(text).toContain("event: stats");
-    expect(text).toMatch(/event: visit\ndata: \{"visit":\{"id":6,.*"source":"198\.51\.•••\.•••"/);
+    expect(text).toMatch(/event: visit\ndata: \{"visit":\{"id":6,.*"source":"198\.51\.100\.200"/);
     expect(text).toContain("id: 6");
-    expect(text).not.toContain("198.51.100.200");
     // 切ったら、受け取る人から外れる
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(feed.size()).toBe(0);

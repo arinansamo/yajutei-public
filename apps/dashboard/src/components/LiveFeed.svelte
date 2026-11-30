@@ -121,6 +121,8 @@ li.fresh {
 }
 .source {
   color: var(--cyan);
+  /* IPv6 の長いアドレスでも、行からはみ出さないよう折り返す */
+  overflow-wrap: anywhere;
 }
 .repeat {
   color: var(--cyan);

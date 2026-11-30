@@ -4,7 +4,7 @@
  * 数字・国と都市ごとの件数は、消さない集計表（rollup_ で始まる表）から読む。記録係が記録をためるたびに足しているので、
  * 古い生の記録を DB から消しても数字は減らず、記録が何百万件に増えても、開くたびに全部を数え直さずに済む。
  * 「いま来た客」と、一番長く捕まった客は、生の記録（attacks）から読み、除ける送り元（自分たちの試し）を外す。
- * 攻撃元の IP アドレスは、自分しか見ない画面でも念のため伏せて渡す（maskSource）。
+ * 攻撃元の IP アドレスは伏せずに渡す（来客の地球儀は、持ち主だけが Tailscale の中から見る）。除ける送り元（自分たちの試し）は出さない。
  * 攻撃者が送った文字（ページ・道具の名前など）はそのまま渡すので、画面の側で必ず文字として（エスケープして）出す。
  */
 import type { DatabaseSync } from "node:sqlite";
@@ -39,14 +39,14 @@ export type TrapSummary = {
 /** 試されたログインの組 1 つ。 */
 export type LoginRank = { username: string; password: string; count: number };
 
-/** 来客の地球儀に出す来客 1 件。送り元は伏せてある。 */
+/** 来客の地球儀に出す来客 1 件。 */
 export type GlobeVisit = {
   /** 生の記録の番号。LIVE で同じ行の回数が増えたときに、同じ来客だと分かるように渡す */
   id: number;
   /** 来た時刻（ISO 8601、UTC）。繰り返しをまとめた行なら最初の回 */
   startedAt: string;
   trap: string;
-  /** 伏せた送り元（203.0.•••.••• など） */
+  /** 送り元の IP アドレス */
   source: string;
   country: string | null;
   city: string | null;
@@ -132,7 +132,7 @@ export type GlobePlace = {
   sources: number;
   /** 一番長く捕まった時間（ミリ秒。生の記録に残っている分から）。残っていなければ null */
   longestHeldMs: number | null;
-  /** 来た回数の多い送り元（伏せてある） */
+  /** 来た回数の多い送り元。国全体は記録係の sourceKey（IPv4 はアドレス、IPv6 は /64 ごと）、都市は IP アドレス */
   topSources: { source: string; count: number }[];
 };
 
@@ -394,7 +394,7 @@ export function readGlobePlace(
             ORDER BY count DESC, source_key LIMIT ${GLOBE_PLACE_SOURCE_SIZE}`,
           )
           .all(country) as { source_key: string; count: number }[]
-      ).map((row) => ({ source: maskSource(row.source_key), count: row.count }));
+      ).map((row) => ({ source: row.source_key, count: row.count }));
     } else {
       // 都市ごとの送り元の表は無いので、生の記録に残っている分から数える
       const rows = db
@@ -407,7 +407,7 @@ export function readGlobePlace(
       sources = new Set(rows.map((row) => sourceKey(row.source_ip))).size;
       topSources = rows
         .slice(0, GLOBE_PLACE_SOURCE_SIZE)
-        .map((row) => ({ source: maskSource(row.source_ip), count: row.count }));
+        .map((row) => ({ source: row.source_ip, count: row.count }));
     }
     const byTrap: Record<string, number> = {};
     let count = 0;
@@ -422,7 +422,7 @@ export function readGlobePlace(
 }
 
 /**
- * 生の記録の 1 行を、来客の地球儀に出す来客にする（送り元を伏せる）。
+ * 生の記録の 1 行を、来客の地球儀に出す来客にする。
  * @param row VISIT_COLUMNS で読んだ 1 行
  */
 export function toVisit(row: VisitRow): GlobeVisit {
@@ -432,7 +432,7 @@ export function toVisit(row: VisitRow): GlobeVisit {
     id: row.id,
     startedAt: row.started_at,
     trap: row.trap,
-    source: maskSource(row.source_ip),
+    source: row.source_ip,
     country: row.country,
     city: row.city,
     latitude: row.latitude,
@@ -445,24 +445,6 @@ export function toVisit(row: VisitRow): GlobeVisit {
     label: labelOf({ method, path, triedLogin: row.tried_login === 1 }),
     repeatCount: row.repeat_count,
   };
-}
-
-/**
- * 攻撃元の IP アドレスを伏せる。IPv4 は前の 2 つだけ（203.0.•••.•••）、IPv6 は前の 2 組だけ（2001:db8:•••）を残す。
- * 国や回線は別に出すので、それより細かいところは見せなくてよい。
- * @param value IP アドレスか、記録係の sourceKey（IPv4 はそのまま、IPv6 は "2001:db8:0:1::/64" の形）
- * @returns 伏せた書き方。IP アドレスらしくなければ「•••」
- */
-export function maskSource(value: string): string {
-  if (value.includes(":")) {
-    // sourceKey は IPv6 を /64 の短い形（先頭 4 組）にそろえるので、その先頭 2 組を使う
-    const key = value.endsWith("::/64") ? value : sourceKey(value);
-    const groups = key.slice(0, -"::/64".length).split(":");
-    return `${groups.slice(0, 2).join(":")}:•••`;
-  }
-  const octets = value.split(".");
-  if (octets.length !== 4) return "•••";
-  return `${octets[0]}.${octets[1]}.•••.•••`;
 }
 
 /**

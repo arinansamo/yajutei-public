@@ -166,10 +166,10 @@ fi
 summary=$(curl -s -m 10 "$VIEWER/api/summary")
 last_source=$(query "select source_ip from attacks order by id desc limit 1" | grep -o '"source_ip":"[^"]*"' | cut -d '"' -f 4)
 if grep -q '"stats"' <<<"$summary" && grep -q '"recent"' <<<"$summary" &&
-  [ -n "$last_source" ] && ! grep -qF "\"$last_source\"" <<<"$summary"; then
-  pass "来客の地球儀の初めに読む口が、送り元を伏せて中身を返す"
+  [ -n "$last_source" ] && grep -qF "\"source\":\"$last_source\"" <<<"$summary"; then
+  pass "来客の地球儀の初めに読む口が、送り元を伏せずに中身を返す"
 else
-  fail "来客の地球儀の初めに読む口が、中身を返さないか、送り元を伏せていない"
+  fail "来客の地球儀の初めに読む口が、中身を返さないか、送り元が入っていない"
 fi
 # 読むだけの DB から記録を出せる（ここまでに SSH の時間稼ぎの記録がたまっている）。満杯メーターの上限は compose の既定の 10 GiB
 if grep -q '"trap":"ssh-tarpit"' <<<"$summary" && grep -q '"maxBytes":10737418240' <<<"$summary"; then

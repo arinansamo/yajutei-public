@@ -49,7 +49,7 @@ export type Stats = {
   bucket: BucketUsageState | null;
 };
 
-/** 来客 1 件。送り元は伏せてある。攻撃者が送った文字（path・userAgent など）は、必ず文字として出すこと。 */
+/** 来客 1 件。攻撃者が送った文字（path・userAgent など）は、必ず文字として出すこと。 */
 export type Visit = {
   id: number;
   startedAt: string;
@@ -111,5 +111,6 @@ export type Place = {
   byTrap: ByTrap;
   sources: number;
   longestHeldMs: number | null;
+  /** 来た回数の多い送り元。国全体は IPv4 はアドレス、IPv6 は /64 ごと（2001:db8:0:1::/64 の形）。都市は IP アドレス */
   topSources: { source: string; count: number }[];
 };

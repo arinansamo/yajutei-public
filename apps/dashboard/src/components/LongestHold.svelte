@@ -32,6 +32,8 @@ p {
   text-shadow: 0 0 8px rgba(255, 200, 87, 0.6);
 }
 .mono {
+  /* IPv6 の長いアドレスでも、枠からはみ出さないよう折り返す */
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   color: var(--cyan);
 }

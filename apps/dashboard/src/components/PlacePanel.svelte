@@ -1,6 +1,6 @@
 <script lang="ts">
 /**
- * 国や都市を押したときに横に開く、詳しい中身。来客・送り元の数・奪った時間・罠ごと・一番長く捕まった時間・送り元（伏せてある）。
+ * 国や都市を押したときに横に開く、詳しい中身。来客・送り元の数・奪った時間・罠ごと・一番長く捕まった時間・送り元。
  */
 import {
   countryName,
@@ -73,7 +73,7 @@ function onKeydown(event: KeyboardEvent): void {
         </li>
       {/each}
     </ul>
-    <h3>送り元（伏せてあります）</h3>
+    <h3>送り元</h3>
     {#if place.topSources.length === 0}
       <p class="sub">生の記録が残っていません</p>
     {:else}
@@ -159,6 +159,8 @@ li {
   color: var(--green);
 }
 .mono {
+  /* IPv6 の長いアドレスでも、枠からはみ出さないよう折り返す */
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   color: var(--cyan);
 }
