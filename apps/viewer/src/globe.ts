@@ -112,7 +112,7 @@ export type GlobeSummary = {
   countries: GlobeCountry[];
   cities: GlobeCity[];
   logins: LoginRank[];
-  /** 今日（日本時間）一番長く捕まった客（画面の見出しは「今日のマヌケ」）。まだいなければ null */
+  /** 今日（日本時間）一番長く捕まった客（画面の見出しは「今日の最長滞在記録」）。まだいなければ null */
   todaysLongest: GlobeVisit | null;
   /** 新しい来客（新しい順に GLOBE_RECENT_SIZE 件まで） */
   recent: GlobeVisit[];

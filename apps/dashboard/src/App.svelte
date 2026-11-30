@@ -394,13 +394,19 @@ onMount(() => {
 </div>
 
 <style>
+/*
+ * 横幅に上限を付けず、大きな画面でも端まで使う。高さは画面ちょうど（スマホではアドレスバーを除いた見えている高さ、dvh）にし、
+ * 上の見出しと数字の欄の残りを下の 3 列（地球儀）で埋める。高さを決めないと、両脇の欄の長さに合わせて 3 列が伸び、
+ * 地球儀が画面より大きくなるので、height で固定する
+ */
 .page {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 1680px;
+  height: 100dvh;
   margin: 0 auto;
   padding: 16px;
+  box-sizing: border-box;
 }
 .top {
   display: flex;
@@ -454,20 +460,25 @@ h1 {
 }
 .layout {
   display: grid;
+  flex: 1 1 0;
+  min-height: 480px;
   grid-template-columns: minmax(220px, 1fr) minmax(0, 2.4fr) minmax(280px, 1.2fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
-  align-items: start;
 }
+/* 両脇の欄が残りの高さより長くなったら、欄の中で送る（地球儀の高さは変えない） */
 .left,
 .right {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 .center {
   position: relative;
-  height: min(72vh, 820px);
+  min-height: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: radial-gradient(circle at 50% 45%, #06202a 0%, var(--bg) 70%);
@@ -532,9 +543,19 @@ h1 {
   max-height: calc(100% - 20px);
   overflow-y: auto;
 }
-@media (max-width: 1100px) {
+/* 3 列は、地球儀が窮屈になる幅まで保つ（少し縮めただけで崩さない）。崩したあとは、ページを縦に送る */
+@media (max-width: 900px) {
+  .page {
+    height: auto;
+  }
   .layout {
+    flex: none;
     grid-template-columns: 1fr 1fr;
+    grid-template-rows: none;
+  }
+  .left,
+  .right {
+    overflow-y: visible;
   }
   .center {
     grid-column: 1 / -1;

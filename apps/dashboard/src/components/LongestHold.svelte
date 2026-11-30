@@ -1,5 +1,5 @@
 <script lang="ts">
-/** 右に出す、今日（日本時間）一番長く捕まった客。見出しは「今日のマヌケ」 */
+/** 右に出す、今日（日本時間）一番長く捕まった客。見出しは「今日の最長滞在記録」 */
 import { clip, countryName, formatHeld, formatJst, trapName } from "../lib/format";
 import type { Visit } from "../lib/types";
 
@@ -7,7 +7,7 @@ let { visit }: { visit: Visit | null } = $props();
 </script>
 
 <section class="panel" aria-labelledby="longest-hold">
-  <h2 id="longest-hold">今日のマヌケ</h2>
+  <h2 id="longest-hold">今日の最長滞在記録</h2>
   {#if visit === null}
     <p class="sub">今日はまだ誰も捕まっていません</p>
   {:else}
