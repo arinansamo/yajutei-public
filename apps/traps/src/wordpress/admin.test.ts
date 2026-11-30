@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { AUTH_COOKIE, hasAuthCookie, isMagicLogin, parsePaged } from "./admin.ts";
 import { createWordpressTrap } from "./app.ts";
 
-const app = createWordpressTrap({ report: () => {}, source: () => null, adminDelaysMs: [1] });
+const app = createWordpressTrap({
+  report: () => {},
+  source: () => null,
+  adminDelaysMs: [1],
+  leakedFileDelaysMs: [1],
+});
 
 /** ログインのフォームを送る。 */
 function login(log: string, pwd: string) {

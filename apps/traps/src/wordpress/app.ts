@@ -15,7 +15,7 @@ import {
   usersPage,
 } from "./admin.ts";
 import { captchaBlock, captchaFailure, nextStage, parseStage } from "./captcha.ts";
-import { FAKE_ENV, FAKE_WP_CONFIG } from "./leaked-config.ts";
+import { leakedFile } from "./leaked-config.ts";
 import {
   firstRowId,
   LEAKED_LIST_PATHS,
@@ -68,6 +68,10 @@ export type WordpressTrapOptions = {
   adminDelaysMs?: readonly number[];
   /** 偽の管理画面で同時に待たせる数の上限。超えたら待たせずに返す */
   maxAdminWaiting?: number;
+  /** 偽の秘密のファイルを返す前の待ち時間（ミリ秒）。順に繰り返す（テストでは短くする） */
+  leakedFileDelaysMs?: readonly number[];
+  /** 偽の秘密のファイルで同時に待たせる数の上限。超えたら待たせずに返す */
+  maxLeakedFileWaiting?: number;
 };
 
 /**
@@ -89,6 +93,27 @@ const MAX_BODY_BYTES = 64 * 1024;
  */
 function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
+}
+
+/**
+ * 決めた並びの待ち時間を順に繰り返して待たせるものを作る。待たせる数が上限を超えたら待たせない。
+ * @param delaysMs 待ち時間（ミリ秒）の並び。空なら待たせない
+ * @param maxWaiting 同時に待たせる数の上限
+ * @returns 呼ぶたびに待たせる関数
+ */
+function createDelay(delaysMs: readonly number[], maxWaiting: number): () => Promise<void> {
+  let waiting = 0;
+  let calls = 0;
+  return async () => {
+    if (waiting >= maxWaiting || delaysMs.length === 0) return;
+    waiting++;
+    const ms = delaysMs[calls++ % delaysMs.length] ?? 0;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    } finally {
+      waiting--;
+    }
+  };
 }
 
 /** 記録の中身のうち、応答が終わってから決まるもの。 */
@@ -124,20 +149,13 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
     captchaRandom = Math.random,
     adminDelaysMs = [810, 1919],
     maxAdminWaiting = 500,
+    leakedFileDelaysMs = [810, 1919],
+    maxLeakedFileWaiting = 500,
   } = options;
-  let adminWaiting = 0;
-  let adminVisits = 0;
-  /** 偽の管理画面を開くたびに少し待たせる。待たせる数が上限を超えたら待たせない */
-  const adminDelay = async () => {
-    if (adminWaiting >= maxAdminWaiting || adminDelaysMs.length === 0) return;
-    adminWaiting++;
-    const ms = adminDelaysMs[adminVisits++ % adminDelaysMs.length] ?? 0;
-    try {
-      await new Promise((resolve) => setTimeout(resolve, ms));
-    } finally {
-      adminWaiting--;
-    }
-  };
+  /** 偽の管理画面を開くたびに少し待たせる */
+  const adminDelay = createDelay(adminDelaysMs, maxAdminWaiting);
+  /** 偽の秘密のファイルを返す前に少し待たせる。相手の待ち時間の限度より短くして、最後まで受け取らせる */
+  const leakedFileDelay = createDelay(leakedFileDelaysMs, maxLeakedFileWaiting);
   let activeStreams = 0;
   const app = new Hono<{ Variables: Variables }>();
 
@@ -182,9 +200,14 @@ export function createWordpressTrap(options: WordpressTrapOptions): Hono<{ Varia
   app.get("/", (c) => c.html(homePage()));
   app.get("/readme.html", (c) => c.html(readmePage()));
   app.get("/robots.txt", (c) => c.text(ROBOTS_TXT));
-  // ボットがよく漁る設定ファイル。偽の鍵として、ログインしたふりの合言葉をわざと漏らす
-  app.get("/.env", (c) => c.text(FAKE_ENV));
-  app.get("/wp-config.php.bak", (c) => c.text(FAKE_WP_CONFIG));
+  // ボットがよく漁る設定ファイルや鍵のファイル。偽の鍵として、ログインしたふりの合言葉をわざと漏らす
+  app.get("*", async (c, next) => {
+    const file = leakedFile(new URL(c.req.url).pathname);
+    if (file === null) return next();
+    await leakedFileDelay();
+    c.header("Content-Type", file.contentType);
+    return c.body(file.body);
+  });
   // ログイン画面の見た目。これが無いと、人がのぞいたときに飾りの無い HTML が出て怪しまれる
   app.get("/wp-admin/css/login.min.css", (c) => {
     c.header("Content-Type", "text/css; charset=UTF-8");
