@@ -57,7 +57,7 @@ sudo journalctl -u yajutei-backup.service -n 20
 
 ## 古い記録の自動の引っ越し（満杯を防ぐ）
 
-記録の DB には上限（compose の `DB_MAX_BYTES`、10 GiB）がある。届くと新しい記録を取りこぼすので、届く前に古い生の記録を外へ移す。
+記録の DB には上限（`DB_MAX_BYTES`。サーバーでは deploy.sh で 25 GiB にする。付け忘れると compose の既定の 10 GiB に戻る。下の「記録の置き場のディスク」）がある。届くと新しい記録を取りこぼすので、届く前に古い生の記録を外へ移す。
 
 - いつ: 1 時間ごと（`yajutei-archive.timer`）。毎日のバックアップとは、同じ鍵（`/run/yajutei-db.lock`）で順番に動く
 - 線: 使い具合（空きページを除いた大きさ ÷ 上限）が 5 割を超えたら、古い順に 3 割まで下がる分を移す（`/etc/yajutei/archive.env`）
