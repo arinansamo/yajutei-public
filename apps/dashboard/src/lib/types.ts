@@ -45,6 +45,8 @@ export type Stats = {
   countries: number;
   heldMs: number;
   logins: number;
+  /** SSH の時間稼ぎで渡した淫夢語録の、おおよその数 */
+  memeLines: number;
   usage: Usage | null;
   bucket: BucketUsageState | null;
 };

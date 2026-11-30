@@ -8,7 +8,7 @@
  * 攻撃者が送った文字（ページ・道具の名前など）はそのまま渡すので、画面の側で必ず文字として（エスケープして）出す。
  */
 import type { DatabaseSync } from "node:sqlite";
-import { sourceKey } from "@yajutei/shared";
+import { PRE_BANNER_INTERVAL_MS, sourceKey } from "@yajutei/shared";
 import type { BucketUsageState } from "./bucket.ts";
 import { type Label, labelOf } from "./label.ts";
 import type { DbUsage } from "./usage.ts";
@@ -26,6 +26,26 @@ export const GLOBE_PLACE_SOURCE_SIZE = 10;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 /** 1 日（ミリ秒）。 */
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * SSH の時間稼ぎが淫夢語録を送り始めた時間（UTC の 'YYYY-MM-DDTHH'）。
+ * 名乗りの前に送る行を、意味の無い文字から淫夢語録に替えた版をサーバーに出したのが 2026-11-30 の UTC 12:27 ごろなので、
+ * 次の 1 時間からの分だけを数える。12 時台の束には、替える前の接続が混ざっている。
+ * 過ぎた日時を書いたものなので、あとで罠を変えても動かさない。
+ */
+export const MEME_LINES_SINCE_HOUR = "2026-11-30T13";
+
+/**
+ * SSH の時間稼ぎで渡した淫夢語録の、おおよその数。
+ * 1 接続は「1 + つないでいた時間 ÷ 待ち時間（切り捨て）」行。集計表には接続ごとの長さが無く切り捨てができないので、
+ * 切り捨てで減る分（1 接続あたり平均 0.5 行）を差し引いて見積もる。どの接続にも少なくとも 1 行は届くので、件数を下回らせない。
+ * @param connections 接続の数
+ * @param heldMs つないでいた長さの合計（ミリ秒）
+ * @returns 渡した行の数の見積もり
+ */
+export function estimateMemeLines(connections: number, heldMs: number): number {
+  if (connections <= 0) return 0;
+  return Math.max(connections, Math.round(connections * 0.5 + heldMs / PRE_BANNER_INTERVAL_MS));
+}
 
 /** 罠ごとの内訳。 */
 export type TrapSummary = {
@@ -99,6 +119,8 @@ export type GlobeStats = {
   heldMs: number;
   /** 試されたログインの回数 */
   logins: number;
+  /** SSH の時間稼ぎで渡した淫夢語録の、おおよその数（estimateMemeLines） */
+  memeLines: number;
   /** 記録の置き場の使い具合。測れなければ null */
   usage: DbUsage | null;
   /** 控えの置き場（Object Storage のバケット）に置いた量を読んだ結果。出さないなら null */
@@ -208,12 +230,19 @@ export function readGlobeStats(
         + (SELECT coalesce(sum(count), 0) FROM rollup_spill WHERE name = 'rollup_logins') AS n`,
     )
     .get() as { n: number };
+  const tarpit = db
+    .prepare(
+      `SELECT coalesce(sum(count), 0) AS n, coalesce(sum(held_ms), 0) AS held_ms FROM rollup_hours
+      WHERE trap = 'ssh-tarpit' AND hour >= ?`,
+    )
+    .get(MEME_LINES_SINCE_HOUR) as { n: number; held_ms: number };
   return {
     total: totals.total,
     today: today.n,
     countries: totals.countries,
     heldMs: totals.held_ms,
     logins: logins.n,
+    memeLines: estimateMemeLines(tarpit.n, tarpit.held_ms),
     usage,
     bucket,
   };

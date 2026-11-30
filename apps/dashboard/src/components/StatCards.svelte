@@ -79,6 +79,11 @@ function tierRatio(tier: TierUsage): number {
     <span class="k">試されたログイン</span>
     <span class="num">{formatCount(stats.logins)}</span>
   </div>
+  <div class="card">
+    <span class="k">渡した淫夢語録</span>
+    <span class="num">約 {formatCount(stats.memeLines)}</span>
+    <span class="of">SSH の時間稼ぎで。つないでいた時間からの見積もり</span>
+  </div>
   <div class="card meter {level}">
     <span class="k">
       記録の置き場{level === "full"

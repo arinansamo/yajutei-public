@@ -1,4 +1,5 @@
 import { createServer, type Server, type Socket } from "node:net";
+import { PRE_BANNER_INTERVAL_MS } from "@yajutei/shared";
 import type { Reporter } from "../recorder-client.ts";
 import type { Source } from "../wordpress/app.ts";
 import { PRE_BANNER_LINES } from "./lines.ts";
@@ -14,7 +15,7 @@ export type SshTarpitOptions = {
   source: (socket: Socket) => Source | null | Promise<Source | null>;
   /** 今の時刻（テストでは差し替える） */
   now?: () => Date;
-  /** 1 行ごとの待ち時間（ミリ秒） */
+  /** 1 行ごとの待ち時間（ミリ秒）。既定は PRE_BANNER_INTERVAL_MS（来客の地球儀の見積もりと同じ値） */
   intervalMs?: number;
   /** 同時に待たせる数の上限。超えた接続はすぐに切り、記録しない */
   maxConnections?: number;
@@ -76,7 +77,7 @@ export function createSshTarpit(options: SshTarpitOptions): Server {
     report,
     source,
     now = () => new Date(),
-    intervalMs = 10_000,
+    intervalMs = PRE_BANNER_INTERVAL_MS,
     maxConnections = 512,
     maxDurationMs = 6 * 60 * 60 * 1000,
     maxBufferedBytes = 4096,
