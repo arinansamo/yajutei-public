@@ -568,7 +568,10 @@ describe("DB の使い具合が線を超えたら、生の記録をためずに�
     expect(
       query(file, "SELECT sum(stored) AS stored, sum(over_usage) AS over_usage FROM daily_totals"),
     ).toEqual([{ stored, over_usage: 1 + counted }]);
-    expect(store.sourceDay("203.0.113.1", "2026-11-01")).toMatchObject({ stored });
+    // 時間をずらした記録で日が進み、11-01 の送り元ごとの行は '*' の 1 行に畳まれている（合計は変わらない）
+    expect(
+      query(file, "SELECT sum(stored) AS stored FROM source_days WHERE day = '2026-11-01'"),
+    ).toEqual([{ stored }]);
   });
 
   it("線を超えなければ、上限に届いて書き込みが失敗する（見張りが無いと集計表まで止まる）", () => {
@@ -855,5 +858,122 @@ describe("同じ攻撃の繰り返しを、生の記録 1 行と回数にまと�
       [{ name: "attacks_repeat_key" }],
     );
     expect(query(file, "SELECT sum(count) AS n FROM rollup_hours")).toEqual([{ n: 1 }]);
+  });
+});
+
+describe("IPv6 の /48 ごとの 1 日の上限", () => {
+  /** 送り元と日を変えた、SSH の時間稼ぎの記録。 */
+  function from(sourceIp: string, day = "2026-11-29") {
+    return record({
+      trap: "ssh-tarpit",
+      startedAt: `${day}T01:00:00.000Z`,
+      endedAt: `${day}T01:00:03.000Z`,
+      sourceIp,
+    });
+  }
+
+  it("/64 を次々に変えても、同じ /48 なら上限を超えた分は件数だけ数える", () => {
+    const file = tempDb();
+    const store = open(file, { perSourceDailyLimit: 2, perNetworkDailyLimit: 3 });
+    const results = [1, 2, 3, 4, 5].map((n) => store.insert(from(`2001:db8:5:${n}::1`)));
+    expect(results).toEqual(["stored", "stored", "stored", "counted", "counted"]);
+    // 広いまとまりの上限を超えた分は、同じ送り元の上限を超えたのと同じく数える
+    expect(query(file, "SELECT over_source FROM daily_totals")).toEqual([{ over_source: 2 }]);
+    expect(store.sourceDay("2001:db8:5:5::1", "2026-11-29")).toEqual({ stored: 0, counted: 1 });
+    // ほかの /48 と、次の日はためる
+    expect(store.insert(from("2001:db8:6:1::1"))).toBe("stored");
+    expect(store.insert(from("2001:db8:5:9::1", "2026-11-30"))).toBe("stored");
+  });
+
+  it("IPv4 には広いまとまりの上限をかけない", () => {
+    const file = tempDb();
+    const store = open(file, { perNetworkDailyLimit: 1 });
+    expect(store.insert(from("192.0.2.1"))).toBe("stored");
+    expect(store.insert(from("192.0.2.2"))).toBe("stored");
+    expect(query(file, "SELECT count(*) AS n FROM network_days")).toEqual([{ n: 0 }]);
+  });
+});
+
+describe("古い日の送り元ごとの件数を畳む", () => {
+  /** 送り元と日を変えた、SSH の時間稼ぎの記録。 */
+  function from(sourceIp: string, day: string) {
+    return record({
+      trap: "ssh-tarpit",
+      startedAt: `${day}T01:00:00.000Z`,
+      endedAt: `${day}T01:00:03.000Z`,
+      sourceIp,
+    });
+  }
+  const SOURCE_DAYS =
+    "SELECT source_key, day, stored, counted FROM source_days ORDER BY day, source_key";
+
+  it("前の日より前の行は、日ごとの '*' の 1 行に畳み、合計は変えない", () => {
+    const file = tempDb();
+    const store = open(file, { perSourceDailyLimit: 1, excludeSources: ["198.51.100.9"] });
+    store.insert(from("192.0.2.1", "2026-11-27"));
+    store.insert(from("192.0.2.1", "2026-11-27"));
+    store.insert(from("192.0.2.2", "2026-11-27"));
+    store.insert(from("198.51.100.9", "2026-11-27"));
+    store.insert(from("2001:db8:5:1::1", "2026-11-27"));
+    store.insert(from("192.0.2.3", "2026-11-28"));
+    // 11-29 の記録が届くと、11-28 より前（11-27）が畳まれる。11-28 は残る
+    store.insert(from("192.0.2.4", "2026-11-29"));
+    expect(query(file, SOURCE_DAYS)).toEqual([
+      { source_key: "*", day: "2026-11-27", stored: 3, counted: 1 },
+      // 集計表に入れない送り元は、来客名簿が除いて数えられるよう残す
+      { source_key: "198.51.100.9", day: "2026-11-27", stored: 1, counted: 0 },
+      { source_key: "192.0.2.3", day: "2026-11-28", stored: 1, counted: 0 },
+      { source_key: "192.0.2.4", day: "2026-11-29", stored: 1, counted: 0 },
+    ]);
+    // /48 の表の古い日の行は消す
+    expect(query(file, "SELECT day FROM network_days")).toEqual([]);
+  });
+
+  it("書くのに失敗して取り消したときは、次の記録で畳み直す", () => {
+    const file = tempDb();
+    let fail = false;
+    const store = open(file, {
+      now: () => {
+        if (fail) throw new Error("時計が壊れた");
+        return new Date("2026-11-29T01:30:00.000Z");
+      },
+    });
+    store.insert(from("192.0.2.1", "2026-11-27"));
+    // 畳んだあと、同じまとまりの中で失敗させる（今の時刻は、畳んだあとに読む）
+    fail = true;
+    expect(() => store.insert(from("192.0.2.2", "2026-11-29"))).toThrow("時計が壊れた");
+    expect(query(file, SOURCE_DAYS)).toEqual([
+      { source_key: "192.0.2.1", day: "2026-11-27", stored: 1, counted: 0 },
+    ]);
+    fail = false;
+    store.insert(from("192.0.2.3", "2026-11-29"));
+    expect(query(file, SOURCE_DAYS)).toEqual([
+      { source_key: "*", day: "2026-11-27", stored: 1, counted: 0 },
+      { source_key: "192.0.2.3", day: "2026-11-29", stored: 1, counted: 0 },
+    ]);
+  });
+
+  it("畳んだ日に遅れて届いた記録も、合計に足される。境は後ろへは戻らない", () => {
+    const file = tempDb();
+    const store = open(file);
+    store.insert(from("192.0.2.1", "2026-11-27"));
+    store.insert(from("192.0.2.2", "2026-11-29"));
+    store.insert(from("192.0.2.5", "2026-11-27"));
+    // 遅れて届いた 11-26 の日付の記録では、11-27 の行を畳み直さない
+    store.insert(from("192.0.2.6", "2026-11-26"));
+    expect(query(file, SOURCE_DAYS)).toEqual([
+      { source_key: "192.0.2.6", day: "2026-11-26", stored: 1, counted: 0 },
+      { source_key: "*", day: "2026-11-27", stored: 1, counted: 0 },
+      { source_key: "192.0.2.5", day: "2026-11-27", stored: 1, counted: 0 },
+      { source_key: "192.0.2.2", day: "2026-11-29", stored: 1, counted: 0 },
+    ]);
+    // 次に境が進んだときに、まとめて畳む
+    store.insert(from("192.0.2.7", "2026-11-30"));
+    expect(query(file, SOURCE_DAYS)).toEqual([
+      { source_key: "*", day: "2026-11-26", stored: 1, counted: 0 },
+      { source_key: "*", day: "2026-11-27", stored: 2, counted: 0 },
+      { source_key: "192.0.2.2", day: "2026-11-29", stored: 1, counted: 0 },
+      { source_key: "192.0.2.7", day: "2026-11-30", stored: 1, counted: 0 },
+    ]);
   });
 });

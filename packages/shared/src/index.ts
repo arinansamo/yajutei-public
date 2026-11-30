@@ -23,7 +23,7 @@ export {
   type RollupOptions,
   type RollupWriter,
 } from "./rollup.ts";
-export { sourceKey } from "./source-key.ts";
+export { networkKey, sourceKey } from "./source-key.ts";
 
 /** 罠の種類の一覧。 */
 export const TRAP_KINDS = ["wordpress", "ssh-tarpit"] as const;

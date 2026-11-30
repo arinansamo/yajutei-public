@@ -13,6 +13,8 @@ const dbPath =
 const maxBytes = Number(process.env.DB_MAX_BYTES) || undefined;
 // 同じ送り元の記録を、1 日に中身ごとためる件数。既定は 10,000 件
 const perSourceDailyLimit = Number(process.env.PER_SOURCE_DAILY_LIMIT) || undefined;
+// IPv6 の同じ /48 の記録を、1 日に中身ごとためる件数。既定は 50,000 件
+const perNetworkDailyLimit = Number(process.env.PER_NETWORK_DAILY_LIMIT) || undefined;
 // すべての送り元を合わせて、1 日に中身ごとためる件数。既定は 300,000 件
 const dailyStoredLimit = Number(process.env.DAILY_STORED_LIMIT) || undefined;
 // 自分たちの試しの分など、集計表に入れない送り元（カンマ区切りの IP アドレス）。書き間違いがあれば起動しない
@@ -27,6 +29,7 @@ const rawStopRatio = parseRatio(
 const store = openStore(dbPath, {
   maxBytes,
   perSourceDailyLimit,
+  perNetworkDailyLimit,
   dailyStoredLimit,
   excludeSources,
   rawStopRatio,

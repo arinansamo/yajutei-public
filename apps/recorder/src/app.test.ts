@@ -77,7 +77,7 @@ describe("POST /records", () => {
 
   it("ファイルの大きさの上限に達したら、落ちずに 507 を返す", async () => {
     // 使い具合の見張り（線を超えたら数えるだけにする）が先に効かないよう、線を上限ぎりぎりにし、測り直さない
-    const { app } = setup({ maxBytes: 64 * 1024, rawStopRatio: 0.999, usageCheckEvery: 1e6 });
+    const { app } = setup({ maxBytes: 80 * 1024, rawStopRatio: 0.999, usageCheckEvery: 1e6 });
     const statuses = new Set<number>();
     for (let i = 0; i < 400; i++) statuses.add((await post(app, record)).status);
     expect(statuses).toEqual(new Set([201, 507]));

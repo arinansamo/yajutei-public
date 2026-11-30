@@ -15,6 +15,22 @@ export function sourceKey(ip: string): string {
 }
 
 /**
+ * 「同じ持ち主の広いまとまり」として数えるための名前を、IP アドレスから作る。
+ *
+ * IPv6 では、会社やデータセンターに /48（先頭の 48 ビット）がまとめて配られることが多い。
+ * /48 を持つ相手は /64 を 65,536 個使えるので、/64 を次々に変えれば、/64 ごとの上限をそれぞれ使い切れてしまう。
+ * それを押さえるため、/64 ごとの上限とは別に、/48 ごとにも上限をかける。
+ * IPv4 には広いまとまりの上限をかけない（1 日の総数の上限が押さえる）。
+ * @param ip 書き方をそろえた IP アドレス（記録の sourceIp）
+ * @returns IPv6 なら "2001:db8:0::/48" のような /48 の書き方、IPv4 なら null
+ */
+export function networkKey(ip: string): string | null {
+  if (!ip.includes(":")) return null;
+  const groups = expandIpv6(ip).slice(0, 3);
+  return `${groups.map((group) => Number.parseInt(group, 16).toString(16)).join(":")}::/48`;
+}
+
+/**
  * IPv6 の省略された書き方（"::"）を広げ、16 ビットずつ 8 組に分ける。
  * @param ip IPv6 アドレス
  * @returns 8 組の 16 進の文字列

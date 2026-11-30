@@ -104,7 +104,8 @@ ${ATTACK_ADDED_COLUMNS.map(([name, type]) => `  ${name} ${type}`).join(",\n")}
 ) STRICT;
 CREATE INDEX IF NOT EXISTS attacks_started_at ON attacks (started_at);
 CREATE INDEX IF NOT EXISTS attacks_trap_started_at ON attacks (trap, started_at);
--- 送り元と日（UTC）ごとの件数。stored は中身ごとためた数、counted は上限を超えて数だけ数えた数
+-- 送り元と日（UTC）ごとの件数。stored は中身ごとためた数、counted は上限を超えて数だけ数えた数。
+-- 記録係は、おとといより前の日の行を、日ごとに source_key が '*' の 1 行へ畳む（集計表に入れない送り元の行は畳まずに残す）
 CREATE TABLE IF NOT EXISTS source_days (
   source_key TEXT NOT NULL,
   day TEXT NOT NULL,
@@ -112,6 +113,14 @@ CREATE TABLE IF NOT EXISTS source_days (
   counted INTEGER NOT NULL,
   last_at TEXT NOT NULL,
   PRIMARY KEY (source_key, day)
+) STRICT, WITHOUT ROWID;
+-- IPv6 の /48（networkKey）と日（UTC）ごとに、中身ごとためた数。/48 ごとの 1 日の上限を確かめるのに使う。
+-- 上限を確かめるためだけの表なので、記録係が古い日の行を消す
+CREATE TABLE IF NOT EXISTS network_days (
+  network_key TEXT NOT NULL,
+  day TEXT NOT NULL,
+  stored INTEGER NOT NULL,
+  PRIMARY KEY (network_key, day)
 ) STRICT, WITHOUT ROWID;
 -- 日（UTC）ごとの、すべての送り元を合わせた件数。1 日に中身ごとためる総数の上限を確かめるのに使う。
 -- stored は中身ごとためた数、over_source は同じ送り元の 1 日の上限を超えて数だけ数えた数、
