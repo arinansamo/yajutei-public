@@ -1,7 +1,14 @@
 <script lang="ts">
-/** 上に並べる基本の数字と、記録の置き場（満杯メーター）。LIVE で動く。 */
-import { formatBytes, formatCount, formatHeldTotal, formatPercent } from "../lib/format";
-import type { Stats } from "../lib/types";
+/** 上に並べる基本の数字と、記録の置き場（満杯メーター）と、控えの置き場（バケット）のメーター。LIVE で動く。 */
+import {
+  formatBytes,
+  formatCount,
+  formatFinePercent,
+  formatHeldTotal,
+  formatJst,
+  formatPercent,
+} from "../lib/format";
+import type { Stats, TierUsage } from "../lib/types";
 
 let { stats }: { stats: Stats } = $props();
 
@@ -10,9 +17,45 @@ const WARN = 0.7;
 const FULL = 0.9;
 
 const ratio = $derived(stats.usage === null ? null : stats.usage.usedBytes / stats.usage.maxBytes);
-const level = $derived(
-  ratio === null ? "ok" : ratio >= FULL ? "full" : ratio >= WARN ? "warn" : "ok",
-);
+const level = $derived(levelOf(ratio));
+
+/**
+ * 使い具合の段階。
+ * @param value 割合。測れなければ null
+ */
+function levelOf(value: number | null): "ok" | "warn" | "full" {
+  return value === null ? "ok" : value >= FULL ? "full" : value >= WARN ? "warn" : "ok";
+}
+
+/** 控えの置き場の層ごとの、見出しと、止める線に近づいたときに見出しに添える言葉。 */
+const TIERS = [
+  {
+    key: "standard",
+    title: "控えの置き場（Standard）",
+    notes: {
+      ok: "",
+      warn: "（7 割を超えました。残せる控えが減ります）",
+      full: "（9 割を超えました。古い控えから消して入れ替えます）",
+    },
+  },
+  {
+    key: "archive",
+    title: "古い記録の置き場（Archive）",
+    notes: {
+      ok: "",
+      warn: "（7 割を超えました）",
+      full: "（9 割を超えました。もうすぐ引っ越せなくなります）",
+    },
+  },
+] as const;
+
+/**
+ * 層ひとつ分の、止める線に対する割合。
+ * @param tier 層に置いた量
+ */
+function tierRatio(tier: TierUsage): number {
+  return tier.bytes / tier.limitBytes;
+}
 </script>
 
 <section class="cards" aria-label="基本の数字">
@@ -57,6 +100,55 @@ const level = $derived(
       >
     {/if}
   </div>
+  {#if stats.bucket !== null}
+    {#if stats.bucket.state === "counted"}
+      {@const counted = stats.bucket}
+      {#each TIERS as tier (tier.key)}
+        {@const used = counted.usage[tier.key]}
+        {@const tierLevel = levelOf(tierRatio(used))}
+        <div class="card meter {tierLevel}">
+          <span class="k">{tier.title}{tier.notes[tierLevel]}</span>
+          <span class="num">{formatFinePercent(used.bytes, used.limitBytes)}</span>
+          <span class="bar" aria-hidden="true">
+            <span style:width="{Math.min(100, tierRatio(used) * 100).toFixed(1)}%"></span>
+          </span>
+          <span class="of"
+            >{formatBytes(used.bytes)} / 止める線 {formatBytes(used.limitBytes)}（{formatCount(
+              used.objects,
+            )}
+            個）</span
+          >
+          <span class="of"
+            >無料の枠 {formatBytes(used.freeBytes)} の
+            {formatFinePercent(used.bytes, used.freeBytes)}</span
+          >
+          <span class="of" class:stale={counted.stale}
+            >{formatJst(counted.usage.countedAt, true)}（日本時間）に数えた{counted.stale
+              ? "。1 日半より前なので、毎晩の控えが止まっていないか確かめてください"
+              : ""}</span
+          >
+          {#if tier.key === "standard" && counted.usage.other.objects > 0}
+            <span class="of stale"
+              >ほかの層にも {formatBytes(counted.usage.other.bytes)}（{formatCount(
+                counted.usage.other.objects,
+              )}
+              個）。野獣邸は置かないので、コンソールで確かめてください</span
+            >
+          {/if}
+        </div>
+      {/each}
+    {:else}
+      <div class="card">
+        <span class="k">控えの置き場</span>
+        <span class="num">—</span>
+        <span class="of"
+          >{stats.bucket.state === "missing"
+            ? "まだ数えていません。毎晩の控え（日本時間 3 時半ごろ）が動くと出ます"
+            : "数えた結果（bucket-usage.json）を読めませんでした"}</span
+        >
+      </div>
+    {/if}
+  {/if}
 </section>
 
 <style>
@@ -110,6 +202,9 @@ const level = $derived(
   display: block;
   color: var(--dim);
   font-size: 12px;
+}
+.of.stale {
+  color: var(--amber);
 }
 .meter.warn {
   border-color: var(--amber);

@@ -6,6 +6,7 @@ import { backfillRollups, createRollupWriter, DB_SCHEMA_SQL } from "@yajutei/sha
 import { afterEach, describe, expect, it } from "vitest";
 import { createViewerApp, parseEventId, VIEWER_CSP } from "./app.ts";
 import { readAsset } from "./assets.ts";
+import { type BucketUsage, type BucketUsageState, parseBucketUsage } from "./bucket.ts";
 import { createGlobeFeed, type GlobeEvent } from "./feed.ts";
 import {
   type GlobeSummary,
@@ -160,6 +161,7 @@ describe("来客の地球儀の、初めに読む分", () => {
       openDb: () => reader,
       now: () => NOW,
       usage: () => usage,
+      bucketUsage: () => ({ state: "missing" }),
     }).request("/api/summary");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-security-policy")).toBe(VIEWER_CSP);
@@ -172,6 +174,7 @@ describe("来客の地球儀の、初めに読む分", () => {
       heldMs: 1500 + 3 * 200 + 600_000 + 300_000 + 10,
       logins: 1,
       usage,
+      bucket: { state: "missing" },
     });
     expect(summary.byTrap).toEqual([
       { trap: "wordpress", count: 4, heldMs: 2100 },
@@ -429,6 +432,58 @@ describe("LIVE の出来事", () => {
     ]);
     unsubscribe();
     expect(feed.size()).toBe(0);
+  });
+
+  it("控えの置き場のメーターも基本の数字と一緒に送り、数え直して変わったら送り直す", () => {
+    const { reader } = setupDb(ROWS);
+    let bucket: BucketUsageState = { state: "missing" };
+    const feed = createGlobeFeed({
+      openDb: () => reader,
+      now: () => NOW,
+      bucketUsage: () => bucket,
+      intervalMs: 60_000,
+    });
+    const { events, listener } = collect();
+    feed.subscribe(listener);
+    expect(events).toMatchObject([{ type: "stats", stats: { bucket: { state: "missing" } } }]);
+    events.length = 0;
+    feed.poll();
+    expect(events).toEqual([]);
+
+    const usage = parseBucketUsage(
+      JSON.stringify({
+        version: 1,
+        countedAt: "2026-11-29T02:30:00Z",
+        bucket: "yajutei-backup",
+        standard: {
+          bytes: 91_534,
+          objects: 9,
+          limitBytes: 8 * 1024 ** 3,
+          freeBytes: 10 * 1024 ** 3,
+        },
+        archive: { bytes: 0, objects: 0, limitBytes: 9 * 1024 ** 3, freeBytes: 10 * 1024 ** 3 },
+        other: { bytes: 0, objects: 0 },
+      }),
+    );
+    expect(usage).not.toBeNull();
+    bucket = { state: "counted", stale: false, usage: usage as BucketUsage };
+    feed.poll();
+    expect(events).toMatchObject([
+      {
+        type: "stats",
+        stats: { total: 7, bucket: { state: "counted", usage: { standard: { bytes: 91_534 } } } },
+      },
+    ]);
+
+    // 中身は同じまま、数えてから 1 日半を過ぎて古くなったときも、送り直す
+    events.length = 0;
+    bucket = { state: "counted", stale: true, usage: usage as BucketUsage };
+    feed.poll();
+    expect(events).toMatchObject([{ type: "stats", stats: { bucket: { stale: true } } }]);
+    events.length = 0;
+    feed.poll();
+    expect(events).toEqual([]);
+    feed.close();
   });
 
   it("今の時間の行の回数が増えたら、その行を増えた回数と一緒にもう一度送る", () => {

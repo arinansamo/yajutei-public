@@ -9,7 +9,36 @@ export type ByTrap = Record<string, number>;
 /** 記録の置き場の使い具合。 */
 export type Usage = { usedBytes: number; maxBytes: number };
 
-/** 上に出す基本の数字と、満杯メーター。 */
+/** 控えの置き場（Object Storage のバケット）の、層ひとつ分の置いた量。 */
+export type TierUsage = {
+  bytes: number;
+  objects: number;
+  /** 野獣邸が自分で止める線（バイト） */
+  limitBytes: number;
+  /** Always Free の枠（バイト） */
+  freeBytes: number;
+};
+
+/** 控えの置き場に置いた量。形の元は apps/viewer/src/bucket.ts。 */
+export type BucketUsage = {
+  /** 数えた時刻（UTC の ISO 8601） */
+  countedAt: string;
+  bucket: string;
+  /** Standard の層（毎晩の控え） */
+  standard: TierUsage;
+  /** Archive の層（古い記録の引っ越し先） */
+  archive: TierUsage;
+  /** ほかの層。野獣邸は置かないので、ふつうは 0 */
+  other: { bytes: number; objects: number };
+};
+
+/** 控えの置き場を読んだ結果。まだ数えていない（missing）・読めない（broken）・読めた（counted。stale は 1 日半より前に数えたもの）。 */
+export type BucketUsageState =
+  | { state: "missing" }
+  | { state: "broken" }
+  | { state: "counted"; usage: BucketUsage; stale: boolean };
+
+/** 上に出す基本の数字と、満杯メーターと、控えの置き場のメーター。 */
 export type Stats = {
   total: number;
   today: number;
@@ -17,6 +46,7 @@ export type Stats = {
   heldMs: number;
   logins: number;
   usage: Usage | null;
+  bucket: BucketUsageState | null;
 };
 
 /** 来客 1 件。送り元は伏せてある。攻撃者が送った文字（path・userAgent など）は、必ず文字として出すこと。 */

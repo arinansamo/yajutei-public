@@ -9,6 +9,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { sourceKey } from "@yajutei/shared";
+import type { BucketUsageState } from "./bucket.ts";
 import { type Label, labelOf } from "./label.ts";
 import type { DbUsage } from "./usage.ts";
 
@@ -86,7 +87,7 @@ export type GlobeCity = {
   byTrap: Record<string, number>;
 };
 
-/** 上に出す基本の数字と、満杯メーター。LIVE でも同じ形で送る。 */
+/** 上に出す基本の数字と、満杯メーターと、控えの置き場のメーター。LIVE でも同じ形で送る。 */
 export type GlobeStats = {
   /** これまでの来客（上限を超えて数だけ数えた分も含む） */
   total: number;
@@ -100,6 +101,8 @@ export type GlobeStats = {
   logins: number;
   /** 記録の置き場の使い具合。測れなければ null */
   usage: DbUsage | null;
+  /** 控えの置き場（Object Storage のバケット）に置いた量を読んだ結果。出さないなら null */
+  bucket: BucketUsageState | null;
 };
 
 /** 来客の地球儀を開いたときに渡すもの全部。 */
@@ -174,12 +177,18 @@ export type VisitRow = {
 };
 
 /**
- * 基本の数字と満杯メーターを読む。LIVE の口が短い間隔で読むので、集計表だけを読む。
+ * 基本の数字とメーターを読む。LIVE の口が短い間隔で読むので、集計表だけを読む。
  * @param db 記録係の SQLite
  * @param now 今の時刻
  * @param usage 記録の置き場の使い具合
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
  */
-export function readGlobeStats(db: DatabaseSync, now: Date, usage: DbUsage | null): GlobeStats {
+export function readGlobeStats(
+  db: DatabaseSync,
+  now: Date,
+  usage: DbUsage | null,
+  bucket: BucketUsageState | null = null,
+): GlobeStats {
   const { start, end } = jstDayRange(now);
   const totals = db
     .prepare(
@@ -206,6 +215,7 @@ export function readGlobeStats(db: DatabaseSync, now: Date, usage: DbUsage | nul
     heldMs: totals.held_ms,
     logins: logins.n,
     usage,
+    bucket,
   };
 }
 
@@ -214,17 +224,19 @@ export function readGlobeStats(db: DatabaseSync, now: Date, usage: DbUsage | nul
  * @param db 記録係の SQLite（読むだけ）
  * @param options 今の時刻と、除ける送り元
  * @param usage 記録の置き場の使い具合
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
  * @returns まとめた中身。表がまだ無ければ null
  */
 export function readGlobeSummary(
   db: DatabaseSync,
   { now, excludeSources }: GlobeOptions,
   usage: DbUsage | null,
+  bucket: BucketUsageState | null = null,
 ): GlobeSummary | null {
   const excluded = JSON.stringify(excludeSources);
   const { start, end } = jstDayRange(now);
   return inReadTransaction(db, () => {
-    const stats = readGlobeStats(db, now, usage);
+    const stats = readGlobeStats(db, now, usage, bucket);
     const byTrap = db
       .prepare(
         `SELECT trap, sum(count) AS count, sum(held_ms) AS held_ms FROM rollup_hours

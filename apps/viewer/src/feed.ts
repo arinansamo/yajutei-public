@@ -7,6 +7,7 @@
  * - 基本の数字と満杯メーター: 前に送ったものから変わったら送る
  */
 import type { DatabaseSync } from "node:sqlite";
+import type { BucketUsageState } from "./bucket.ts";
 import {
   type GlobeStats,
   type GlobeVisit,
@@ -38,6 +39,8 @@ export type FeedOptions = {
   /** 送らない送り元（自分たちの試し） */
   excludeSources?: readonly string[];
   usage?: () => DbUsage | null;
+  /** 控えの置き場に置いた量を読む口（数えた結果の小さな JSON を読むだけ）。既定は出さない */
+  bucketUsage?: () => BucketUsageState | null;
   /** DB を見る間隔（ミリ秒）。既定は 2 秒 */
   intervalMs?: number;
   /** 一度に見る新しい記録の数の上限。押し寄せのときに、1 回の読み取りが長くならないようにする */
@@ -73,6 +76,7 @@ export function createGlobeFeed({
   now = () => new Date(),
   excludeSources = [],
   usage = () => null,
+  bucketUsage = () => null,
   intervalMs = 2000,
   batchSize = 200,
   maxReplay = 1000,
@@ -169,7 +173,7 @@ export function createGlobeFeed({
           });
         }
       }
-      const stats = readGlobeStats(db, at, usage());
+      const stats = readGlobeStats(db, at, usage(), bucketUsage());
       const text = JSON.stringify(stats);
       if (text !== lastStats) {
         lastStats = text;

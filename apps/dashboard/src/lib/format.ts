@@ -119,6 +119,23 @@ export function formatPercent(ratio: number): string {
 }
 
 /**
+ * 割合を百分率にする。実際より大きくは出さないよう、切り捨てる。
+ * 1% 以上は小数 1 桁、それより小さいものは、0 に丸めてしまわないよう、0 でない桁を 2 つまで出す（0.00055% など）。
+ * @param part 分子
+ * @param whole 分母。0 より大きいこと
+ */
+export function formatFinePercent(part: number, whole: number): string {
+  // 小数の計算のずれ（9 / 1000 * 100 が 0.8999… になる）で一桁下に切り捨てないよう、先に 12 桁に丸める
+  const percent = Number(((Math.max(0, part) / whole) * 100).toPrecision(12));
+  if (percent === 0) return "0%";
+  if (percent >= 1) return `${(Math.floor(percent * 10) / 10).toFixed(1)}%`;
+  // 小数点の後ろで、初めて 0 でない桁が出る位置から、2 桁まで出す
+  const digits = Math.min(20, 1 - Math.floor(Math.log10(percent)));
+  const scale = 10 ** digits;
+  return `${(Math.floor(percent * scale) / scale).toFixed(digits)}%`;
+}
+
+/**
  * 記録の始まりの時刻が、日本時間の今日かどうか。
  * @param iso 時刻
  * @param now 今の時刻
