@@ -49,13 +49,26 @@ function dominantColor(byTrap: Record<string, number>): string {
   return trapColor(trap);
 }
 
-/** 国の塗り。来客の多い国ほど濃い緑にし、選んだ国は明るくする。 */
-function capColor(code: string | null): string {
+/**
+ * 国の塗り。来客の多い国ほど濃い緑にし、選んだ国は明るくする。
+ * 地球儀は、あとから好きなときにこの関数を呼び直す（ほかの層を更新したときなど）。そのときに状態を読みに行くと、
+ * 呼ばれた時点の値になって塗りがずれるので、塗るのに要る値はすべて引数で受け取る。
+ * @param code 国（2 文字）。分からなければ null
+ * @param selected 選んでいる国
+ * @param counts 国ごとの来客の数（これまでの累計）
+ * @param max いちばん多い国の来客の数
+ */
+function capColor(
+  code: string | null,
+  selected: string | null,
+  counts: ReadonlyMap<string, number>,
+  max: number,
+): string {
   if (code === null) return "rgba(14, 34, 42, 0.9)";
-  if (code === selectedCountry) return "rgba(61, 255, 160, 0.55)";
-  const count = countByCountry.get(code) ?? 0;
+  if (code === selected) return "rgba(61, 255, 160, 0.55)";
+  const count = counts.get(code) ?? 0;
   if (count === 0) return "rgba(14, 34, 42, 0.9)";
-  const strength = 0.15 + 0.45 * Math.sqrt(count / maxCountry);
+  const strength = 0.15 + 0.45 * Math.sqrt(count / max);
   return `rgba(61, 255, 160, ${strength.toFixed(3)})`;
 }
 
@@ -158,13 +171,17 @@ onMount(() => {
   };
 });
 
-// 国の境と塗り
+// 国の境と塗り。国ごとの件数が変わるたび（読み直し・LIVE で来客が来たとき）に塗り直す
 $effect(() => {
   if (globe === null) return;
   const selected = selectedCountry;
+  const counts = countByCountry;
+  const max = maxCountry;
   globe
     .polygonsData(shapes)
-    .polygonCapColor((shape) => capColor((shape as (typeof shapes)[number]).properties.code))
+    .polygonCapColor((shape) =>
+      capColor((shape as (typeof shapes)[number]).properties.code, selected, counts, max),
+    )
     .polygonAltitude((shape) =>
       selected !== null && (shape as (typeof shapes)[number]).properties.code === selected
         ? 0.02

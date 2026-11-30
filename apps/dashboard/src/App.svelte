@@ -37,6 +37,9 @@ const ARC_LIFE_MS = 5000;
 const REFRESH_MS = 60_000;
 /** 開いたときの分が読めなかったとき、読み直すまでの間（ミリ秒）。 */
 const START_RETRY_MS = 10_000;
+/** 弧を飛ばし続ける、新しい来客の数と、1 本飛ばすごとの間（ミリ秒）。100 件を 40 秒で一巡する。 */
+const REPLAY_SIZE = 100;
+const REPLAY_INTERVAL_MS = 400;
 /** 「地球全体」と「地域」の境目の高さ（地球の半径を 1 とした高さ）。 */
 const REGION_ALTITUDE = 1.8;
 
@@ -79,13 +82,23 @@ const placeTitle = $derived(
       : `${countryName(selection.country)} › ${selection.city}`,
 );
 
-/** 開いたときに少しずつ弧を飛ばす分のタイマー。読み直すときと、画面を閉じるときに止める。 */
-const introTimers = new Set<ReturnType<typeof setTimeout>>();
+/** 弧を飛ばし続けるか（地球儀の端のボタンで止める・始める）。新しく来た客の弧は、止めていても飛ばす。 */
+let replaying = $state(true);
+/** 飛ばし続ける弧の、次の順番。 */
+let replayCursor = 0;
 
-/** 開いたときの弧のタイマーを、まだ飛んでいない分も含めて止める。 */
-function clearIntroTimers(): void {
-  for (const timer of introTimers) clearTimeout(timer);
-  introTimers.clear();
+/**
+ * 「いま来た客」の新しい REPLAY_SIZE 件を、古いほうから順に 1 本ずつ飛ばす。最後まで行ったら、また最初から。
+ * 場所の分からない来客は飛ばせないので、順番から外す。
+ */
+function replayStep(): void {
+  const pool = recent
+    .slice(0, REPLAY_SIZE)
+    .filter((visit) => visit.latitude !== null && visit.longitude !== null);
+  if (pool.length === 0) return;
+  const visit = pool[pool.length - 1 - (replayCursor % pool.length)];
+  replayCursor++;
+  if (visit !== undefined) launchArc(visit);
 }
 
 /** 開いたときの分を読む（1 分ごとにも、番付などだけ読み直す）。 */
@@ -105,15 +118,8 @@ async function load(first: boolean): Promise<number | null> {
     todaysLongest = summary.todaysLongest;
     if (first) {
       recent = summary.recent;
-      // 開いたときにも地球儀がにぎやかに見えるよう、新しい来客の分の弧を少しずつ飛ばす
-      clearIntroTimers();
-      summary.recent.slice(0, 20).forEach((visit, i) => {
-        const timer = setTimeout(() => {
-          introTimers.delete(timer);
-          launchArc(visit);
-        }, i * 200);
-        introTimers.add(timer);
-      });
+      // 読み直したら、飛ばし続ける弧も古いほうから数え直す
+      replayCursor = 0;
     }
     return summary.lastId;
   } catch (error) {
@@ -274,6 +280,9 @@ onMount(() => {
     });
   start();
   const refresh = setInterval(() => void load(false), REFRESH_MS);
+  const replay = setInterval(() => {
+    if (replaying) replayStep();
+  }, REPLAY_INTERVAL_MS);
   const sweep = setInterval(() => {
     const now = Date.now();
     if (arcs.some((arc) => now - arc.bornAt > ARC_LIFE_MS)) {
@@ -283,7 +292,7 @@ onMount(() => {
   return () => {
     stopped = true;
     if (retry !== null) clearTimeout(retry);
-    clearIntroTimers();
+    clearInterval(replay);
     disconnect?.();
     clearInterval(refresh);
     clearInterval(sweep);
@@ -354,9 +363,21 @@ onMount(() => {
           view = pov;
         }}
       />
+      <button
+        class="replay"
+        type="button"
+        aria-pressed={replaying}
+        onclick={() => {
+          replaying = !replaying;
+        }}
+      >
+        {replaying ? "■ 弧を止める" : "▶ 弧を飛ばす"}
+      </button>
       <p class="legend">
         <span class="swatch wp" aria-hidden="true"></span>偽 WordPress（明るい水色・細い弧）
         <span class="swatch ssh" aria-hidden="true"></span>SSH の時間稼ぎ（暗めの橙・太い弧）
+        <span class="swatch country" aria-hidden="true"></span
+        >国の緑は、これまでの来客の数（累計）。濃いほど多い
       </p>
       {#if selection !== null}
         <div class="detail">
@@ -475,6 +496,33 @@ h1 {
 .swatch.ssh {
   height: 5px;
   background: #d9661c;
+}
+.swatch.country {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(61, 255, 160, 0.15), rgba(61, 255, 160, 0.6));
+}
+/* 弧を飛ばし続けるのを止める・始めるボタン。地球儀の左上に置く */
+.replay {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(10, 18, 24, 0.85);
+  color: var(--green);
+  font: 12px var(--mono);
+  cursor: pointer;
+}
+.replay:hover,
+.replay:focus-visible {
+  border-color: var(--green);
+}
+.replay[aria-pressed="false"] {
+  color: var(--dim);
 }
 .detail {
   position: absolute;
