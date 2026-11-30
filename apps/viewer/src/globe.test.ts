@@ -4,10 +4,16 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { backfillRollups, createRollupWriter, DB_SCHEMA_SQL } from "@yajutei/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { createViewerApp, GLOBE_CSP, parseEventId } from "./app.ts";
+import { createViewerApp, parseEventId, VIEWER_CSP } from "./app.ts";
 import { readAsset } from "./assets.ts";
 import { createGlobeFeed, type GlobeEvent } from "./feed.ts";
-import { type GlobeSummary, maskSource, readGlobePlace, readGlobeSummary } from "./globe.ts";
+import {
+  type GlobeSummary,
+  jstDayRange,
+  maskSource,
+  readGlobePlace,
+  readGlobeSummary,
+} from "./globe.ts";
 
 /** 今の時刻。日本時間で 2026-11-29 12:00（UTC の 03 時）。 */
 const NOW = new Date("2026-11-29T03:00:00.000Z");
@@ -154,9 +160,9 @@ describe("来客の地球儀の、初めに読む分", () => {
       openDb: () => reader,
       now: () => NOW,
       usage: () => usage,
-    }).request("/globe/api/summary");
+    }).request("/api/summary");
     expect(res.status).toBe(200);
-    expect(res.headers.get("content-security-policy")).toBe(GLOBE_CSP);
+    expect(res.headers.get("content-security-policy")).toBe(VIEWER_CSP);
     const summary = (await res.json()) as GlobeSummary;
     expect(summary.stats).toEqual({
       total: 7,
@@ -238,7 +244,7 @@ describe("来客の地球儀の、初めに読む分", () => {
 
   it("DB や表がまだ無ければ null を返す", async () => {
     expect(
-      await (await createViewerApp({ openDb: () => null }).request("/globe/api/summary")).json(),
+      await (await createViewerApp({ openDb: () => null }).request("/api/summary")).json(),
     ).toBeNull();
     const empty = new DatabaseSync(":memory:");
     dbs.push(empty);
@@ -308,9 +314,7 @@ describe("都市の点の場所", () => {
 describe("国や都市の詳しい中身", () => {
   it("国全体は集計表から、送り元を伏せて渡す", async () => {
     const { reader } = setupDb(ROWS);
-    const res = await createViewerApp({ openDb: () => reader }).request(
-      "/globe/api/place?country=JP",
-    );
+    const res = await createViewerApp({ openDb: () => reader }).request("/api/place?country=JP");
     expect(await res.json()).toEqual({
       country: "JP",
       city: null,
@@ -368,9 +372,9 @@ describe("国や都市の詳しい中身", () => {
       `?country=JP&city=${"x".repeat(201)}`,
       "?country=JP&city=",
     ]) {
-      expect((await app.request(`/globe/api/place${query}`)).status).toBe(400);
+      expect((await app.request(`/api/place${query}`)).status).toBe(400);
     }
-    expect(await (await app.request("/globe/api/place?country=JP")).json()).toBeNull();
+    expect(await (await app.request("/api/place?country=JP")).json()).toBeNull();
     const empty = new DatabaseSync(":memory:");
     dbs.push(empty);
     expect(readGlobePlace(empty, { country: "JP", city: null }, [])).toBeNull();
@@ -505,12 +509,12 @@ describe("LIVE の出来事", () => {
       maxLiveClients: 1,
       heartbeatMs: 5,
     });
-    const res = await app.request("/globe/api/events?after=5");
+    const res = await app.request("/api/events?after=5");
     expect(res.headers.get("content-type")).toBe("text/event-stream");
-    expect(res.headers.get("content-security-policy")).toBe(GLOBE_CSP);
+    expect(res.headers.get("content-security-policy")).toBe(VIEWER_CSP);
     // 1 人目がつないでいるあいだは、2 人目を断る
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect((await app.request("/globe/api/events")).status).toBe(503);
+    expect((await app.request("/api/events")).status).toBe(503);
     insertRow(writer, {
       trap: "ssh-tarpit",
       startedAt: "2026-11-29T02:58:00.000Z",
@@ -532,7 +536,7 @@ describe("LIVE の出来事", () => {
     const { reader } = setupDb(ROWS);
     const feed = createGlobeFeed({ openDb: () => reader, now: () => NOW, intervalMs: 60_000 });
     const app = createViewerApp({ openDb: () => reader, feed, heartbeatMs: 5 });
-    expect(await readUntil(await app.request("/globe/api/events"), ": ping")).toContain(": ping");
+    expect(await readUntil(await app.request("/api/events"), ": ping")).toContain(": ping");
     feed.close();
   });
 
@@ -540,7 +544,7 @@ describe("LIVE の出来事", () => {
     const { reader } = setupDb(ROWS);
     const feed = createGlobeFeed({ openDb: () => reader, now: () => NOW, intervalMs: 60_000 });
     const app = createViewerApp({ openDb: () => reader, feed });
-    const res = await app.request("/globe/api/events?after=0", {
+    const res = await app.request("/api/events?after=0", {
       headers: { "Last-Event-ID": "4" },
     });
     const text = await readUntil(res, "event: stats");
@@ -561,12 +565,12 @@ describe("LIVE の出来事", () => {
       "?after=1e3",
       "?after=1.5",
     ]) {
-      const text = await readUntil(await app.request(`/globe/api/events${query}`), "event: stats");
+      const text = await readUntil(await app.request(`/api/events${query}`), "event: stats");
       expect(text, query).not.toContain("event: visit");
     }
     // Last-Event-ID も、0 以上の整数でなければ読まない（空や負の数で、初めから送り直さない）
     for (const header of ["", "-5", "x"]) {
-      const res = await app.request("/globe/api/events", { headers: { "Last-Event-ID": header } });
+      const res = await app.request("/api/events", { headers: { "Last-Event-ID": header } });
       expect(await readUntil(res, "event: stats"), header).not.toContain("event: visit");
     }
     expect(parseEventId(undefined)).toBeUndefined();
@@ -647,7 +651,7 @@ describe("LIVE の出来事", () => {
       maxReplay: 1,
     });
     const app = createViewerApp({ openDb: () => reader, feed });
-    const text = await readUntil(await app.request("/globe/api/events?after=0"), "event: reload");
+    const text = await readUntil(await app.request("/api/events?after=0"), "event: reload");
     expect(text).toContain("event: reload\ndata: {}");
     expect(text).not.toContain("event: visit");
     feed.close();
@@ -663,7 +667,7 @@ describe("LIVE の出来事", () => {
       heldMs: 1,
       sourceIp: "192.0.2.77",
     });
-    const res = await app.request("/globe/api/events");
+    const res = await app.request("/api/events");
     writer.exec("UPDATE attacks SET repeat_count = 2 WHERE id = 6");
     feed.poll();
     const text = await readUntil(res, "event: visit");
@@ -689,52 +693,80 @@ describe("来客の地球儀のページと、組み立て済みのファイル"
 
   it("ページは取っておかせず、名前にハッシュの入ったファイルは長く取っておかせる。どちらも自分のスクリプトだけを許す CSP を付ける", async () => {
     const app = createViewerApp({ openDb: () => null, dashboardDir: dist() });
-    const redirect = await app.request("/globe");
-    expect(redirect.status).toBe(302);
-    expect(redirect.headers.get("location")).toBe("/globe/");
-
-    const page = await app.request("/globe/");
+    const page = await app.request("/");
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(page.headers.get("cache-control")).toBe("no-store");
-    expect(page.headers.get("content-security-policy")).toBe(GLOBE_CSP);
+    expect(page.headers.get("content-security-policy")).toBe(VIEWER_CSP);
     expect(await page.text()).toContain("来客の地球儀");
 
-    const script = await app.request("/globe/assets/index-abc123.js");
+    const script = await app.request("/assets/index-abc123.js");
     expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(script.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(script.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
-  it("来客の地球儀の CSP は、自分のサーバーのものだけを許し、外の読み込みを許さない。来客名簿のページの CSP は今のまま", async () => {
-    expect(GLOBE_CSP).toContain("default-src 'none'");
-    expect(GLOBE_CSP).toContain("script-src 'self'");
-    expect(GLOBE_CSP).toContain("connect-src 'self'");
-    expect(GLOBE_CSP).not.toMatch(/https?:|\*|'unsafe-eval'/);
-    expect(GLOBE_CSP).not.toMatch(/script-src[^;]*'unsafe-inline'/);
-    const res = await createViewerApp({ openDb: () => null }).request("/");
-    expect(res.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  it("CSP は、自分のサーバーのものだけを許し、外の読み込みを許さない。読むだけの口や 404 にも付ける", async () => {
+    expect(VIEWER_CSP).toContain("default-src 'none'");
+    expect(VIEWER_CSP).toContain("script-src 'self'");
+    expect(VIEWER_CSP).toContain("connect-src 'self'");
+    expect(VIEWER_CSP).not.toMatch(/https?:|\*|'unsafe-eval'/);
+    expect(VIEWER_CSP).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    const app = createViewerApp({ openDb: () => null });
+    for (const url of ["/", "/api/summary", "/health", "/missing"]) {
+      expect((await app.request(url)).headers.get("content-security-policy"), url).toBe(VIEWER_CSP);
+    }
+  });
+
+  it("前の道（/globe/…）は、しおりが切れないよう、/ の下の同じ道へ 301 で転送する。よその場所へは飛ばさない", async () => {
+    const app = createViewerApp({ openDb: () => null, dashboardDir: dist() });
+    const location = async (url: string) => {
+      const res = await app.request(url);
+      expect(res.status, url).toBe(301);
+      return res.headers.get("location");
+    };
+    expect(await location("/globe")).toBe("/");
+    expect(await location("/globe/")).toBe("/");
+    expect(await location("/globe/assets/index-abc123.js")).toBe("/assets/index-abc123.js");
+    expect(await location("/globe/api/place?country=JP&city=Tokyo")).toBe(
+      "/api/place?country=JP&city=Tokyo",
     );
+    expect(await location("/globe//example.com/")).toBe("/");
+    expect(await location("/globe/\\example.com/")).toBe("/");
+    // 符号にした「/」は道の中の文字のまま渡るので、このサーバーの中にとどまる
+    expect(await location("/globe/%2F%2Fexample.com/")).toBe("/%2F%2Fexample.com/");
   });
 
   it("フォルダの外や、隠しファイル・種類の分からないファイルは配らない。組み立てていなければ 404", async () => {
     const dir = dist();
     const app = createViewerApp({ openDb: () => null, dashboardDir: dir });
     for (const url of [
-      "/globe/../package.json",
-      "/globe/%2e%2e/package.json",
-      "/globe/assets/%2e%2e%2f%2e%2e%2fpackage.json",
-      "/globe/.env",
-      "/globe/assets/secret.sqlite",
-      "/globe/missing.js",
-      "/globe/assets",
+      "/../package.json",
+      "/%2e%2e/package.json",
+      "/assets/%2e%2e%2f%2e%2e%2fpackage.json",
+      "/.env",
+      "/assets/secret.sqlite",
+      "/missing.js",
+      "/assets",
+      "/api",
+      "/api/missing",
     ]) {
       expect((await app.request(url)).status, url).toBe(404);
     }
     for (const bad of ["", "a\\b.js", "a\0.js", "./index.html", "assets//x.js", "../index.html"]) {
       expect(readAsset(dir, bad), bad).toBeNull();
     }
-    expect((await createViewerApp({ openDb: () => null }).request("/globe/")).status).toBe(404);
+    expect((await createViewerApp({ openDb: () => null }).request("/")).status).toBe(404);
+  });
+});
+
+describe("日本時間の今日の境目", () => {
+  it("日本時間の 0 時から、次の 0 時の手前までを今日とする", () => {
+    const today = { start: "2026-11-28T15:00:00.000Z", end: "2026-11-29T15:00:00.000Z" };
+    expect(jstDayRange(new Date("2026-11-28T15:00:00.000Z"))).toEqual(today);
+    expect(jstDayRange(new Date("2026-11-29T14:59:59.999Z"))).toEqual(today);
+    expect(jstDayRange(new Date("2026-11-28T14:59:59.999Z")).start).toBe(
+      "2026-11-27T15:00:00.000Z",
+    );
   });
 });

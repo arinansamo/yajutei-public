@@ -1,7 +1,7 @@
 <script lang="ts">
 /**
  * 来客の地球儀。攻撃が来た瞬間を、地球儀の上で眺める。
- * 開いたときに読む口（/globe/api/summary）で全部を並べ、LIVE の口（/globe/api/events）で来たそばから足す。
+ * 開いたときに読む口（/api/summary）で全部を並べ、LIVE の口（/api/events）で来たそばから足す。
  * 番付や国ごとの件数は、LIVE で足したぶんがずれないよう、1 分ごとに読み直す。
  */
 import { onMount } from "svelte";

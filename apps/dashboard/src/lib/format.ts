@@ -1,5 +1,5 @@
 /**
- * 数字・時刻・長さ・国の名前などの書き方。来客名簿のページ（apps/viewer/src/page.ts）とそろえる。
+ * 数字・時刻・長さ・国の名前などの書き方。
  */
 
 /** 日本時間と UTC の差（ミリ秒）。日本には夏時間が無いので、いつも 9 時間。 */
@@ -96,7 +96,7 @@ export function formatHeld(ms: number): string {
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"] as const;
 
 /**
- * 大きさ（バイト）を読みやすい単位にする（来客名簿の満杯メーターと同じ書き方）。
+ * 大きさ（バイト）を読みやすい単位にする（1024 倍ごと。実際より大きく見えないよう切り捨てる）。
  * @param bytes 大きさ
  */
 export function formatBytes(bytes: number): string {

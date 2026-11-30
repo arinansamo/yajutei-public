@@ -1,7 +1,8 @@
 /**
  * 来客の地球儀（攻撃が来た瞬間を地球儀の上で眺める画面）に渡す中身を、記録係の SQLite から読んでまとめる。読むだけで、書き換えない。
  *
- * 数字・国と都市ごとの件数は、来客名簿と同じく消さない集計表（rollup_ で始まる表）から読む。
+ * 数字・国と都市ごとの件数は、消さない集計表（rollup_ で始まる表）から読む。記録係が記録をためるたびに足しているので、
+ * 古い生の記録を DB から消しても数字は減らず、記録が何百万件に増えても、開くたびに全部を数え直さずに済む。
  * 「いま来た客」と、一番長く捕まった客は、生の記録（attacks）から読み、除ける送り元（自分たちの試し）を外す。
  * 攻撃元の IP アドレスは、自分しか見ない画面でも念のため伏せて渡す（maskSource）。
  * 攻撃者が送った文字（ページ・道具の名前など）はそのまま渡すので、画面の側で必ず文字として（エスケープして）出す。
@@ -9,7 +10,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { sourceKey } from "@yajutei/shared";
 import { type Label, labelOf } from "./label.ts";
-import { jstDayRange, type LoginRank, type TrapSummary } from "./summary.ts";
 import type { DbUsage } from "./usage.ts";
 
 /** 「いま来た客」に、初めに並べる件数。 */
@@ -20,6 +20,23 @@ export const GLOBE_CITY_SIZE = 300;
 export const GLOBE_LOGIN_SIZE = 10;
 /** 国や都市の詳しい中身に出す、送り元の数。 */
 export const GLOBE_PLACE_SOURCE_SIZE = 10;
+
+/** 日本時間と UTC の差（ミリ秒）。日本には夏時間が無いので、いつも 9 時間。 */
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+/** 1 日（ミリ秒）。 */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 罠ごとの内訳。 */
+export type TrapSummary = {
+  trap: string;
+  /** 件数 */
+  count: number;
+  /** 捕まえていた長さの合計（ミリ秒） */
+  heldMs: number;
+};
+
+/** 試されたログインの組 1 つ。 */
+export type LoginRank = { username: string; password: string; count: number };
 
 /** 来客の地球儀に出す来客 1 件。送り元は伏せてある。 */
 export type GlobeVisit = {
@@ -471,4 +488,17 @@ function byCountThenName<T extends { count: number }>(nameOf: (item: T) => strin
 function textOf(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   return String(value);
+}
+
+/**
+ * 日本時間の「今日」の始まりと終わりを、記録と同じ UTC の ISO 8601 で出す。
+ * @param now 今の時刻
+ * @returns 今日の 0 時（日本時間）と、明日の 0 時（日本時間）
+ */
+export function jstDayRange(now: Date): { start: string; end: string } {
+  const startMs = Math.floor((now.getTime() + JST_OFFSET_MS) / DAY_MS) * DAY_MS - JST_OFFSET_MS;
+  return {
+    start: new Date(startMs).toISOString(),
+    end: new Date(startMs + DAY_MS).toISOString(),
+  };
 }

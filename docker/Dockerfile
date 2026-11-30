@@ -72,10 +72,10 @@ ENV PORT=3000 DB_PATH=/data/attacks.sqlite
 EXPOSE 3000
 USER node
 
-# ---- 来客名簿のページ ----
+# ---- 来客名簿の箱（来客の地球儀のページと、その読むだけの口） ----
 FROM runtime AS viewer
 COPY --from=build /app/apps/viewer apps/viewer
-# 来客の地球儀の組み立て済みのファイル。来客名簿のページが /globe/ の下で配る（apps/viewer/src/index.ts の DASHBOARD_DIR の既定）
+# 来客の地球儀の組み立て済みのファイル。来客名簿の箱がトップ（/）で配る（apps/viewer/src/index.ts の DASHBOARD_DIR の既定）
 COPY --from=dashboard /app/apps/dashboard/dist apps/dashboard/dist
 WORKDIR /app/apps/viewer
 ENV PORT=3000 DB_PATH=/data/attacks.sqlite

@@ -2,32 +2,24 @@ import type { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { readAsset } from "./assets.ts";
-import type { BucketUsageState } from "./bucket.ts";
 import { createGlobeFeed, type GlobeEvent, type GlobeFeed } from "./feed.ts";
 import { readGlobePlace, readGlobeSummary } from "./globe.ts";
-import { renderPage } from "./page.ts";
-import { readSummary } from "./summary.ts";
 import type { DbUsage } from "./usage.ts";
 
 /** createViewerApp の決まり。テストでは、どれも差し替えられる。 */
 export type ViewerOptions = {
   /** 記録係の DB を開く口。ファイルがまだ無ければ null を返す。開いた DB は読むだけで、書き換えない */
   openDb: () => DatabaseSync | null;
-  /** 今の時刻。「今日」の境目と、最終更新に使う */
+  /** 今の時刻。「今日」の境目に使う */
   now?: () => Date;
   /**
-   * 一覧に出さない送り元の IP アドレス（自分たちの試しの分）。「新しい来客」の一覧と、上限を超えた件数から除く。
-   * ほかの数字は、記録係が集計表に入れる前に除いている（記録係の EXCLUDE_SOURCES に同じものを渡す）
+   * 出さない送り元の IP アドレス（自分たちの試しの分）。生の記録から読む「いま来た客」などから除く。
+   * 数字は、記録係が集計表に入れる前に除いている（記録係の EXCLUDE_SOURCES に同じものを渡す）
    */
   excludeSources?: readonly string[];
   /** DB の使い具合（満杯メーター）を測る口。DB のファイルがまだ無ければ null を返す。既定は測らない */
   usage?: () => DbUsage | null;
-  /**
-   * 控えの置き場（Object Storage のバケット）に置いた量を読む口。来客名簿のページにだけ出す。既定は出さない（null）。
-   * バケットを数えるのはサーバーの上の仕組みで、ここでは数えた結果のファイルを読むだけにする（箱から外へは出ない）
-   */
-  bucketUsage?: () => BucketUsageState | null;
-  /** 来客の地球儀の組み立て済みのファイルのフォルダ（apps/dashboard の dist）。null なら、来客の地球儀のページは配らない */
+  /** 来客の地球儀の組み立て済みのファイルのフォルダ（apps/dashboard の dist）。null なら、ページは配らない（読むだけの口は動く） */
   dashboardDir?: string | null;
   /** 来客の地球儀の LIVE の出来事を配る口。既定は、ここで作る（DB を 2 秒ごとに見る） */
   feed?: GlobeFeed;
@@ -37,22 +29,15 @@ export type ViewerOptions = {
   heartbeatMs?: number;
 };
 
-/** 来客の地球儀の道筋の始まり。 */
-export const GLOBE_BASE = "/globe";
+/** 来客の地球儀を前に /globe/ の下で配っていたときの道筋。しおりが切れないよう、/ の下の同じ道へ転送する。 */
+const OLD_GLOBE_BASE = "/globe";
 
 /**
- * 来客名簿のページの CSP。
- * 万一エスケープが漏れても、スクリプトや外の読み込みが動かないようにする（CSS はページの中に書いたものだけ）。
- */
-const VIEWER_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-/**
- * 来客の地球儀の CSP。自分のサーバーから配るスクリプト・CSS・画像と、自分のサーバーへの読み込みだけを許す。外の読み込みは許さない。
+ * どの応答にも付ける CSP。自分のサーバーから配るスクリプト・CSS・画像と、自分のサーバーへの読み込みだけを許す。外の読み込みは許さない。
  * 地球儀（three.js）は、組み立てた模様を data: や blob: の画像として読み込むことがあるので、画像だけそれも許す。
  * Svelte は要素の style を書き換えるので、style は 'unsafe-inline' も許す（スクリプトは許さない）。
  */
-export const GLOBE_CSP = [
+export const VIEWER_CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
@@ -65,14 +50,15 @@ export const GLOBE_CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** どの応答にも付ける見出し（CSP は道筋で選ぶ）。 */
+/** どの応答にも付ける見出し。 */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Security-Policy": VIEWER_CSP,
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
 
 /**
- * 来客名簿を眺めるページと、来客の地球儀の HTTP の口を組み立てる。
+ * 来客名簿の箱の HTTP の口（来客の地球儀のページと、その読むだけの口）を組み立てる。
  * @param options DB を開く口・今の時刻・除ける送り元・DB の使い具合を測る口・来客の地球儀のファイルなど
  * @returns Hono のアプリ
  */
@@ -81,7 +67,6 @@ export function createViewerApp({
   now = () => new Date(),
   excludeSources = [],
   usage = () => null,
-  bucketUsage = () => null,
   dashboardDir = null,
   feed = createGlobeFeed({ openDb, now, excludeSources, usage }),
   maxLiveClients = 8,
@@ -91,8 +76,6 @@ export function createViewerApp({
 
   app.use(async (c, next) => {
     await next();
-    const globe = c.req.path === GLOBE_BASE || c.req.path.startsWith(`${GLOBE_BASE}/`);
-    c.header("Content-Security-Policy", globe ? GLOBE_CSP : VIEWER_CSP);
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
     // 取っておいてよいと決めたもの（名前にハッシュの入ったファイル）以外は、取っておかせない
     if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
@@ -100,17 +83,10 @@ export function createViewerApp({
 
   app.get("/health", (c) => c.json({ ok: true }));
 
-  app.get("/", (c) => {
-    const at = now();
-    const db = openDb();
-    const summary = db === null ? null : readSummary(db, { now: at, excludeSources });
-    return c.html(renderPage(summary, at, usage(), bucketUsage()));
-  });
-
   // ---- 来客の地球儀の、読むだけの口 ----
 
   // 初めに読む分。DB や表がまだ無ければ null
-  app.get(`${GLOBE_BASE}/api/summary`, (c) => {
+  app.get("/api/summary", (c) => {
     const db = openDb();
     const summary =
       db === null ? null : readGlobeSummary(db, { now: now(), excludeSources }, usage());
@@ -118,7 +94,7 @@ export function createViewerApp({
   });
 
   // 国（と都市）を押したときの詳しい中身
-  app.get(`${GLOBE_BASE}/api/place`, (c) => {
+  app.get("/api/place", (c) => {
     const country = c.req.query("country") ?? "";
     const city = c.req.query("city") ?? null;
     if (!/^[A-Z]{2}$/.test(country) || (city !== null && (city === "" || city.length > 200))) {
@@ -130,7 +106,7 @@ export function createViewerApp({
   });
 
   // LIVE の口（Server-Sent Events）。新しい来客・繰り返し・基本の数字と満杯メーターの変化を送る
-  app.get(`${GLOBE_BASE}/api/events`, (c) => {
+  app.get("/api/events", (c) => {
     if (feed.size() >= maxLiveClients) {
       return c.json({ error: "LIVE の口につないでいる人が多すぎます" }, 503);
     }
@@ -158,10 +134,18 @@ export function createViewerApp({
     });
   });
 
+  // ---- 前の道（/globe/…）。しおりが切れないよう、/ の下の同じ道へ転送する ----
+  app.get(OLD_GLOBE_BASE, (c) => c.redirect("/", 301));
+  app.get(`${OLD_GLOBE_BASE}/*`, (c) => {
+    const url = new URL(c.req.url);
+    const rest = url.pathname.slice(`${OLD_GLOBE_BASE}/`.length);
+    // 「/globe//よそ」のような道で、よその場所（//よそ）へ飛ばさない。転送先は、いつもこのサーバーの / の下にする
+    return c.redirect(/^[/\\]/.test(rest) ? "/" : `/${rest}${url.search}`, 301);
+  });
+
   // ---- 来客の地球儀のページと、組み立て済みのファイル ----
-  app.get(GLOBE_BASE, (c) => c.redirect(`${GLOBE_BASE}/`));
-  app.get(`${GLOBE_BASE}/*`, (c) => {
-    const rest = c.req.path.slice(`${GLOBE_BASE}/`.length);
+  app.get("/*", (c) => {
+    const rest = c.req.path.slice(1);
     const asset =
       dashboardDir === null ? null : readAsset(dashboardDir, rest === "" ? "index.html" : rest);
     if (asset === null) return c.text("見つかりません", 404);

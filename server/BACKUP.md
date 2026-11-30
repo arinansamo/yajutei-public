@@ -17,7 +17,7 @@
 ## 控えの置き場のメーター
 
 Oracle のコンソールでは、バケットが無料の枠をどれだけ使っているかが分かりにくい（Limits の画面では上限が Unlimited と出る）。
-そこで、来客名簿のページの「記録の置き場」の満杯メーターの隣に、バケットに置いた量を層ごとに出す。
+そこで、バケットに置いた量を層ごとに数え、来客名簿の箱が読める JSON に書いておく。
 
 | 札 | 層 | 中身 | 止める線 | Always Free の枠 |
 | --- | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ sudo journalctl -u yajutei-backup.service -n 20
    sudo install -o 1000 -g 1000 -m 644 attacks.sqlite /srv/yajutei/data/attacks.sqlite
    docker compose -f docker/compose.yaml start recorder traps viewer
    ```
-3. 来客名簿のページで、件数が戻っていることを確かめる
+3. 来客の地球儀（来客名簿の箱のトップ）で、件数が戻っていることを確かめる
 
 ## 古い記録の自動の引っ越し（満杯を防ぐ）
 

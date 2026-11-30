@@ -5,7 +5,7 @@ import type { Stats } from "../lib/types";
 
 let { stats }: { stats: Stats } = $props();
 
-/** 目立たせ始める割合と、赤くする割合（来客名簿の満杯メーターと同じ）。 */
+/** 目立たせ始める割合と、赤くする割合。 */
 const WARN = 0.7;
 const FULL = 0.9;
 

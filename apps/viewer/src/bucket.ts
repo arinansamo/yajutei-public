@@ -130,21 +130,3 @@ function isCount(value: unknown): value is number {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-/**
- * 割合を百分率にする。実際より大きくは出さないよう、切り捨てる。
- * 1% 以上は小数 1 桁、それより小さいものは、0 に丸めてしまわないよう、0 でない桁を 2 つまで出す。
- * @param part 分子（バイト）
- * @param whole 分母（バイト）。0 より大きいこと
- * @returns 「12.3%」「0.00055%」「0%」のような書き方
- */
-export function formatFinePercent(part: number, whole: number): string {
-  // 小数の計算のずれ（9 / 1000 * 100 が 0.8999… になる）で一桁下に切り捨てないよう、先に 12 桁に丸める
-  const percent = Number(((Math.max(0, part) / whole) * 100).toPrecision(12));
-  if (percent === 0) return "0%";
-  if (percent >= 1) return `${(Math.floor(percent * 10) / 10).toFixed(1)}%`;
-  // 小数点の後ろで、初めて 0 でない桁が出る位置から、2 桁まで出す
-  const digits = Math.min(20, 1 - Math.floor(Math.log10(percent)));
-  const scale = 10 ** digits;
-  return `${(Math.floor(percent * scale) / scale).toFixed(digits)}%`;
-}

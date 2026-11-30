@@ -145,38 +145,25 @@ else
   fail "2 つめの入口（$TARPIT_ALT 番）につながらない"
 fi
 
-# 8. 来客名簿のページが、手元から開け、外へは出られない
+# 8. 来客名簿の箱が、トップ（/）で来客の地球儀の組み立て済みのページと、読むだけの口と、LIVE の口（SSE）を配る。外へは出られない
 VIEWER="http://127.0.0.1:${VIEWER_PORT:-3000}"
-page=$(curl -s -m 10 "$VIEWER/")
-# ページは罠の名前を日本語で出す（ssh-tarpit は「SSH の時間稼ぎ」）。DB が読めないと「まだ来客なし」になる
-if grep -q '野獣邸' <<<"$page" && grep -q 'SSH の時間稼ぎ' <<<"$page" && ! grep -q 'まだ来客なし' <<<"$page"; then
-  pass "来客名簿のページが開け、読むだけの DB から記録を出せる"
-else
-  fail "来客名簿のページが開けないか、記録が出ない"
-fi
-# 記録係が DB に場所の列を足してあり、ページがそれを読める。CI には住所録が無いので、国は空のまま
-if grep -q 'どこの国から来たか' <<<"$page" && grep -q 'まだ国の分かる来客はいません' <<<"$page"; then
-  pass "来客名簿のページが、場所の列を読める（住所録が無いあいだは国が空）"
-else
-  fail "来客名簿のページに、国の番付の欄が出ない"
-fi
-# 満杯メーターに、DB の使っている大きさと上限（10 GiB）が出る
-if grep -q '記録の置き場' <<<"$page" && grep -q ' / 10 GiB</span>' <<<"$page"; then
-  pass "来客名簿のページに、満杯メーター（使っている大きさと上限）が出る"
-else
-  fail "来客名簿のページに、満杯メーターが出ない"
-fi
-# 9. 来客の地球儀: 来客名簿の箱が、組み立て済みのページと、読むだけの口と、LIVE の口（SSE）を配る
-globe_headers=$(curl -s -m 10 -D - -o /tmp/globe.html "$VIEWER/globe/")
-script_path=$(grep -o '/globe/assets/[^"]*\.js' /tmp/globe.html | head -n 1)
+globe_headers=$(curl -s -m 10 -D - -o /tmp/globe.html "$VIEWER/")
+script_path=$(grep -o '/assets/[^"]*\.js' /tmp/globe.html | head -n 1)
 if grep -q '<div id="app">' /tmp/globe.html && [ -n "$script_path" ] &&
   grep -qi "^content-security-policy:.*script-src 'self'" <<<"$globe_headers" &&
   [ "$(curl -s -o /dev/null -w '%{http_code}' "$VIEWER$script_path")" = 200 ]; then
-  pass "来客の地球儀のページと、組み立て済みのスクリプトが届く"
+  pass "トップで来客の地球儀のページと、組み立て済みのスクリプトが届く"
 else
-  fail "来客の地球儀のページか、組み立て済みのスクリプトが届かない"
+  fail "トップで来客の地球儀のページか、組み立て済みのスクリプトが届かない"
 fi
-summary=$(curl -s -m 10 "$VIEWER/globe/api/summary")
+# 前の道（/globe/）は、トップへ 301 で転送する
+old_globe=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{redirect_url}' "$VIEWER/globe/")
+if [ "$old_globe" = "301 $VIEWER/" ]; then
+  pass "前の道（/globe/）は、トップへ転送する"
+else
+  fail "前の道（/globe/）が、トップへ転送しない: $old_globe"
+fi
+summary=$(curl -s -m 10 "$VIEWER/api/summary")
 last_source=$(query "select source_ip from attacks order by id desc limit 1" | grep -o '"source_ip":"[^"]*"' | cut -d '"' -f 4)
 if grep -q '"stats"' <<<"$summary" && grep -q '"recent"' <<<"$summary" &&
   [ -n "$last_source" ] && ! grep -qF "\"$last_source\"" <<<"$summary"; then
@@ -184,8 +171,14 @@ if grep -q '"stats"' <<<"$summary" && grep -q '"recent"' <<<"$summary" &&
 else
   fail "来客の地球儀の初めに読む口が、中身を返さないか、送り元を伏せていない"
 fi
+# 読むだけの DB から記録を出せる（ここまでに SSH の時間稼ぎの記録がたまっている）。満杯メーターの上限は compose の既定の 10 GiB
+if grep -q '"trap":"ssh-tarpit"' <<<"$summary" && grep -q '"maxBytes":10737418240' <<<"$summary"; then
+  pass "来客の地球儀の初めに読む口が、読むだけの DB の記録と、満杯メーター（使っている大きさと上限）を返す"
+else
+  fail "来客の地球儀の初めに読む口に、記録か満杯メーターが無い"
+fi
 # LIVE の口は、つないだらすぐ基本の数字を送る。curl は 5 秒で切る（切ると 28 で終わるので、終わり方は見ない）
-events=$(curl -s -N -m 5 "$VIEWER/globe/api/events" || true)
+events=$(curl -s -N -m 5 "$VIEWER/api/events" || true)
 if grep -q '^event: stats' <<<"$events"; then
   pass "来客の地球儀の LIVE の口が、SSE で出来事を送る"
 else

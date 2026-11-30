@@ -1,5 +1,5 @@
 /**
- * 来客名簿の箱（apps/viewer）の、来客の地球儀のための読むだけの口を呼ぶ。どれも同じサーバーの /globe/api の下。
+ * 来客名簿の箱（apps/viewer）の、来客の地球儀のための読むだけの口を呼ぶ。どれも同じサーバーの /api の下。
  */
 import type { Place, Stats, Summary, Visit } from "./types";
 
