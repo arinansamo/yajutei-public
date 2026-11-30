@@ -72,9 +72,17 @@ async function dump(): Promise<{ dir: string; objects: number }> {
   return { dir, objects: seen.size };
 }
 
+/**
+ * 手元の git に渡す環境変数。外から付いた GIT_ で始まるもの（push のフックの中で付く GIT_DIR など）は外す。
+ * 付いたままだと、-C で偽のリポジトリを指しても、外のリポジトリを読んでしまう。
+ */
+const GIT_ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+);
+
 /** 手元の git を動かして、答えを文字で返す。 */
 function git(dir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: GIT_ENV });
 }
 
 describe("偽のリポジトリ", () => {
