@@ -5,6 +5,7 @@ import { readProxySource } from "./proxy-protocol.ts";
 import { sourceFromProxyHeaders } from "./proxy-source.ts";
 import { createRecorderClient } from "./recorder-client.ts";
 import { createSshTarpit, sourceFromSocket } from "./ssh-tarpit/tarpit.ts";
+import { createTelnetTarpit } from "./telnet/tarpit.ts";
 import { createWordpressTrap } from "./wordpress/app.ts";
 
 const recorderUrl = process.env.RECORDER_URL || "http://127.0.0.1:3000/records";
@@ -17,8 +18,8 @@ setInterval(() => {
   dropped = 0;
 }, 60_000).unref();
 const report = createRecorderClient(recorderUrl, {
-  // 止めるときは、SSH の時間稼ぎ（最大 512 本）と漏れた名簿（最大 200 本）の記録が一度に出る。それを捨てない数にする
-  maxInFlight: 1000,
+  // 止めるときは、SSH と Telnet の時間稼ぎ（それぞれ最大 512 本）と漏れた名簿（最大 200 本）の記録が一度に出る。それを捨てない数にする
+  maxInFlight: 1500,
   onDrop: (reason) => {
     dropped++;
     lastReason = reason;
@@ -63,6 +64,18 @@ const tarpitPort = Number(process.env.TARPIT_PORT) || 2222;
 tarpit.listen(tarpitPort, hostname, () => {
   const info = tarpit.address() as AddressInfo;
   console.log(`SSH の時間稼ぎが ${info.address}:${info.port} で待ち受けています`);
+});
+
+// Telnet の時間稼ぎも、同じ待ち受け先の、別の番号で待ち受ける
+const telnet = createTelnetTarpit({
+  stopSignal: stop.signal,
+  report,
+  source: behindProxy ? (socket) => readProxySource(socket) : sourceFromSocket,
+});
+const telnetPort = Number(process.env.TELNET_PORT) || 2323;
+telnet.listen(telnetPort, hostname, () => {
+  const info = telnet.address() as AddressInfo;
+  console.log(`Telnet の時間稼ぎが ${info.address}:${info.port} で待ち受けています`);
 });
 
 /**

@@ -135,7 +135,7 @@ describe("GET /health", () => {
     await post(app, record);
     await post(app, record);
     const body = await (await app.request("/health")).json();
-    expect(body).toEqual({ ok: true, traps: ["wordpress", "ssh-tarpit"], records: 2 });
+    expect(body).toEqual({ ok: true, traps: ["wordpress", "ssh-tarpit", "telnet"], records: 2 });
   });
 });
 

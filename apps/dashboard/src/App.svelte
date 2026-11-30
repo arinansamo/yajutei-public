@@ -392,6 +392,7 @@ onMount(() => {
       <p class="legend">
         <span class="swatch wp" aria-hidden="true"></span>偽 WordPress（青）
         <span class="swatch ssh" aria-hidden="true"></span>SSH の時間稼ぎ（ピンク）
+        <span class="swatch telnet" aria-hidden="true"></span>Telnet の時間稼ぎ（橙）
         <span class="swatch country" aria-hidden="true"></span
         >国の緑は、これまでの来客の数（累計）。濃いほど多い
       </p>
@@ -523,6 +524,10 @@ h1 {
 .swatch.ssh {
   height: 5px;
   background: #ff5fae;
+}
+.swatch.telnet {
+  height: 3px;
+  background: #ffa646;
 }
 .swatch.country {
   width: 10px;

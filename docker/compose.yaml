@@ -12,7 +12,7 @@
 #   geoipupdate ── MaxMind … 攻撃元の場所の住所録（GeoLite2）を取り直す。記録係はそれを読むだけ
 #
 # - 世界から届くのは edge だけ。edge は罠にだけ中継し、自分から外へは出ない
-#   （サーバーでは、80 番 → 偽 WordPress、22 番と 2222 番 → SSH の時間稼ぎ）
+#   （サーバーでは、80 番 → 偽 WordPress、22 番と 2222 番 → SSH の時間稼ぎ、23 番 → Telnet の時間稼ぎ）
 # - viewer は世界には開かない。既定は手元だけで待ち受け、サーバーでは Tailscale から来た通信だけを
 #   ホストのファイアウォールで通す（server/setup.sh）。自分から外へは出ない
 # - front と back はどちらも internal（外へ出る道の無いネットワーク）。
@@ -53,6 +53,8 @@ services:
       # （TARPIT_ALT_BIND=<サーバーの中の住所> TARPIT_ALT_PORT=22）。本物の SSH は Tailscale の住所の 22 番で
       # 待ち受けているので、住所を分けてぶつからないようにする（server/setup.sh）
       - "${TARPIT_ALT_BIND:-127.0.0.1}:${TARPIT_ALT_PORT:-2223}:2222"
+      # Telnet の時間稼ぎ。サーバーでは TELNET_PORT=23 を渡して、世界向けの 23 番をここに回す
+      - "${TRAP_BIND:-127.0.0.1}:${TELNET_PORT:-2323}:2323"
     volumes:
       # http と stream の両方を書くので、設定の本体ごと差し替える
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
@@ -72,6 +74,7 @@ services:
       # 攻撃元は edge の付けるヘッダー（http）と PROXY protocol の 1 行目（時間稼ぎ）から読む
       BEHIND_PROXY: "1"
       TARPIT_PORT: "2222"
+      TELNET_PORT: "2323"
     networks: [front, back]
     depends_on:
       recorder:

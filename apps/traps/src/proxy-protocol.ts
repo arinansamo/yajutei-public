@@ -47,7 +47,10 @@ export function parseProxyLine(line: string): Source | null {
  * つながってきた接続の先頭から PROXY protocol v1 の 1 行目を読み、本当の送り元を返す。
  *
  * nginx の後ろでだけ使う。nginx を通らずに直接つながる場所でこれを使うと、攻撃者が 1 行目を書いて
- * 送り元を好きに偽れてしまう。1 行目の後ろに続くデータは読み捨てる。
+ * 送り元を好きに偽れてしまう。
+ *
+ * 1 行目の後ろに続くデータは、読まずに接続へ戻す（Telnet の罠は、つないですぐ送られてくるユーザー名を読む）。
+ * 1 行目が読めたときは接続を止めた（pause）まま返す。続きを読む罠も、読み捨てる罠も、resume してから使う。
  * @param socket つながってきた接続
  * @param timeoutMs 1 行目を待つ長さ（ミリ秒）
  * @returns 送り元。1 行目が待つ長さのうちに来ないか、壊れているか、長すぎるか、UNKNOWN か、
@@ -66,13 +69,19 @@ export function readProxySource(
       resolve(source);
     };
     const onData = (chunk: Buffer) => {
-      // 上限より後ろは見ないので、溜めるのも上限まで（長い行でメモリを食わせない）
-      received = Buffer.concat([received, chunk]).subarray(0, PROXY_LINE_MAX_BYTES);
-      const end = received.indexOf("\r\n");
+      const all = Buffer.concat([received, chunk]);
+      // 1 行目の終わりは、上限の長さの中だけで探す
+      const end = all.subarray(0, PROXY_LINE_MAX_BYTES).indexOf("\r\n");
       if (end !== -1) {
-        finish(parseProxyLine(received.toString("latin1", 0, end)));
+        // 続くデータを接続へ戻してから返す。止めておかないと、戻したそばから誰も聞いていない data として流れて消える
+        socket.pause();
+        const rest = all.subarray(end + 2);
+        finish(parseProxyLine(all.toString("latin1", 0, end)));
+        if (rest.length > 0) socket.unshift(rest);
         return;
       }
+      // 上限より後ろは見ないので、溜めるのも上限まで（長い行でメモリを食わせない）
+      received = all.subarray(0, PROXY_LINE_MAX_BYTES);
       if (received.length >= PROXY_LINE_MAX_BYTES) finish(null);
     };
     const onClose = () => finish(null);

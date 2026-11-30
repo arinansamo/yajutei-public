@@ -145,6 +145,37 @@ else
   fail "2 つめの入口（$TARPIT_ALT 番）につながらない"
 fi
 
+# 7c. Telnet の時間稼ぎ: login: と Password: に答えると、組み合わせが本当の送り元で telnet の記録に残る
+TELNET="${TELNET_PORT:-2323}"
+if exec 5<>"/dev/tcp/127.0.0.1/$TELNET"; then
+  # login: のあとには改行が無いので、決まった長さだけ読む（つないですぐ送る「\r\nlogin: 」の 9 バイト）
+  if IFS= read -r -t 10 -N 9 prompt <&5 && [[ "$prompt" == *"login: " ]]; then
+    pass "Telnet の時間稼ぎから login: が届く"
+  else
+    fail "Telnet の時間稼ぎから login: が届かない"
+  fi
+  printf 'smoke-user\r\nsmoke-pass\r\n' >&5
+  sleep 1
+  exec 5>&-
+  sleep 2
+  telnet_row=$(query "select source_ip, detail from attacks where trap = 'telnet' and detail like '%smoke-pass%' order by id desc limit 1")
+  echo "     Telnet の記録: $telnet_row"
+  edge_ips=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q edge)")
+  edge_hit=0
+  for ip in $edge_ips; do
+    if grep -q "\"$ip\"" <<<"$telnet_row"; then edge_hit=1; fi
+  done
+  if ! grep -q '"username\\":\\"smoke-user\\"' <<<"$telnet_row"; then
+    fail "Telnet で入れた組み合わせが記録されていない"
+  elif [ "$edge_hit" = 1 ]; then
+    fail "Telnet の記録の送り元が、入口（edge）の住所になっている"
+  else
+    pass "Telnet で入れた組み合わせが、本当の送り元で記録された"
+  fi
+else
+  fail "Telnet の時間稼ぎ（$TELNET 番）につながらない"
+fi
+
 # 8. 来客名簿の箱が、トップ（/）で来客の地球儀の組み立て済みのページと、読むだけの口と、LIVE の口（SSE）を配る。外へは出られない
 VIEWER="http://127.0.0.1:${VIEWER_PORT:-3000}"
 globe_headers=$(curl -s -m 10 -D - -o /tmp/globe.html "$VIEWER/")

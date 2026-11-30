@@ -26,7 +26,7 @@ export {
 export { networkKey, sourceKey } from "./source-key.ts";
 
 /** 罠の種類の一覧。 */
-export const TRAP_KINDS = ["wordpress", "ssh-tarpit"] as const;
+export const TRAP_KINDS = ["wordpress", "ssh-tarpit", "telnet"] as const;
 
 /** SSH の時間稼ぎが、名乗りの前の行を 1 行送るごとの待ち時間（ミリ秒）。 */
 export const PRE_BANNER_INTERVAL_MS = 10_000;
@@ -125,9 +125,17 @@ export const SshTarpitAttackSchema = z.strictObject({
   ...base,
 });
 
+/** Telnet の時間稼ぎにつかまった接続1件。 */
+export const TelnetAttackSchema = z.strictObject({
+  trap: z.literal("telnet"),
+  ...base,
+  /** login: と Password: に入れられた組み合わせ。パスワードまで入れずに離れたら null */
+  login: credentials.nullable(),
+});
+
 /** 攻撃1件ぶんの記録。罠が作り、記録係が受け取ってためる。 */
 export const AttackRecordSchema = z
-  .discriminatedUnion("trap", [WordpressAttackSchema, SshTarpitAttackSchema])
+  .discriminatedUnion("trap", [WordpressAttackSchema, SshTarpitAttackSchema, TelnetAttackSchema])
   .refine((record) => record.startedAt <= record.endedAt, {
     message: "endedAt が startedAt より前です",
     path: ["endedAt"],
@@ -137,6 +145,7 @@ export const AttackRecordSchema = z
 
 export type WordpressAttack = z.infer<typeof WordpressAttackSchema>;
 export type SshTarpitAttack = z.infer<typeof SshTarpitAttackSchema>;
+export type TelnetAttack = z.infer<typeof TelnetAttackSchema>;
 export type AttackRecord = z.infer<typeof AttackRecordSchema>;
 
 /** 2つの型が同じかどうか。 */

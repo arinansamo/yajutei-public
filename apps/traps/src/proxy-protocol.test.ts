@@ -62,7 +62,11 @@ async function setup(timeoutMs = 1000) {
   });
   const server = createServer((socket) => {
     socket.on("error", () => {});
-    readProxySource(socket, timeoutMs).then(resolveSource);
+    // 罠と同じく、読み終えたら resume して続きを読み捨てる（止めたままだと相手が切ったことに気付けない）
+    readProxySource(socket, timeoutMs).then((found) => {
+      socket.resume();
+      resolveSource(found);
+    });
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -75,10 +79,39 @@ async function setup(timeoutMs = 1000) {
 }
 
 describe("つながってきた接続から PROXY protocol の 1 行目を読む", () => {
-  it("正しい 1 行目なら送り元を返す。後ろに続くデータは読み捨てる", async () => {
+  it("正しい 1 行目なら送り元を返す", async () => {
     const { client, source } = await setup();
     client.write("PROXY TCP4 203.0.113.9 192.0.2.1 50000 2222\r\nSSH-2.0-Go\r\n");
     expect(await source).toEqual({ ip: "203.0.113.9", port: 50000 });
+  });
+
+  it("1 行目と同じ塊で届いた続きは、止めた接続に戻してあり、resume すると読める", async () => {
+    let accepted: Socket | undefined;
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      accepted = socket;
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = connect(port, "127.0.0.1");
+    client.on("error", () => {});
+    clients.push(client);
+    await new Promise((resolve) => client.once("connect", resolve));
+    const read = new Promise<Source | null>((resolve) => {
+      const check = () =>
+        accepted ? resolve(readProxySource(accepted, 1000)) : setTimeout(check, 5);
+      check();
+    });
+    client.write("PROXY TCP4 203.0.113.9 192.0.2.1 50000 23\r\nroot\r\n");
+    expect(await read).toEqual({ ip: "203.0.113.9", port: 50000 });
+    const socket = accepted as Socket;
+    expect(socket.isPaused()).toBe(true);
+    const rest = await new Promise<string>((resolve) => {
+      socket.once("data", (chunk: Buffer) => resolve(chunk.toString("latin1")));
+      socket.resume();
+    });
+    expect(rest).toBe("root\r\n");
   });
 
   it("1 行目が何回かに分かれて届いても読める", async () => {

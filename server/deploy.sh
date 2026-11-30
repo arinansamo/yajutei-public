@@ -8,7 +8,7 @@
 # - 記録（/srv/yajutei/data の DB）は、コードのフォルダの外にあるので消えない
 # - 世界に開くかどうかは、環境変数で決める。既定は手元（127.0.0.1）だけ。サーバーでは:
 #     TRAP_BIND=0.0.0.0 TRAP_PORT=80 VIEWER_BIND=0.0.0.0 \
-#       TARPIT_ALT_BIND=<サーバーの中の住所> TARPIT_ALT_PORT=22 \
+#       TARPIT_ALT_BIND=<サーバーの中の住所> TARPIT_ALT_PORT=22 TELNET_PORT=23 \
 #       DB_MAX_BYTES=<記録の DB の上限（バイト）> \
 #       VIEWER_EXCLUDE_SOURCES=<自分たちの IP をカンマ区切り> \
 #       bash server/deploy.sh ubuntu@<サーバーの Tailscale の住所>
@@ -28,6 +28,8 @@ TARPIT_PORT="${TARPIT_PORT:-2222}"
 # SSH の時間稼ぎの 2 つめの入口（サーバーでは、世界向けの 22 番を回す）
 TARPIT_ALT_BIND="${TARPIT_ALT_BIND:-127.0.0.1}"
 TARPIT_ALT_PORT="${TARPIT_ALT_PORT:-2223}"
+# Telnet の時間稼ぎの番号（世界向け。サーバーでは 23）
+TELNET_PORT="${TELNET_PORT:-2323}"
 # 来客名簿のページの待ち受け先と番号、数えずに除ける送り元
 VIEWER_BIND="${VIEWER_BIND:-127.0.0.1}"
 VIEWER_PORT="${VIEWER_PORT:-3000}"
@@ -85,7 +87,7 @@ fi
 
 # サーバーのシェルに渡す環境変数。空白や ; などが入っていても、そのままの値として渡るように引用しておく
 COMPOSE_ENV=""
-for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR DB_MAX_BYTES GEOIPUPDATE_ACCOUNT_ID MAXMIND_LICENSE_KEY_FILE COMPOSE_PROFILES; do
+for name in TRAP_BIND TRAP_PORT TARPIT_PORT TARPIT_ALT_BIND TARPIT_ALT_PORT TELNET_PORT VIEWER_BIND VIEWER_PORT VIEWER_EXCLUDE_SOURCES RECORDER_DATA_DIR DB_MAX_BYTES GEOIPUPDATE_ACCOUNT_ID MAXMIND_LICENSE_KEY_FILE COMPOSE_PROFILES; do
   COMPOSE_ENV+="$name=$(printf '%q' "${!name}") "
 done
 
@@ -93,7 +95,7 @@ echo "${COMMIT} を ${TARGET} に送ります"
 # 前に送ったものは丸ごと入れ替える（消したファイルが残らないように）。記録は /srv/yajutei/data にあるので消えない
 git archive --format=tar HEAD | ssh_ "rm -rf ${REMOTE_DIR}.new && mkdir ${REMOTE_DIR}.new && tar -x -C ${REMOTE_DIR}.new && echo ${COMMIT} > ${REMOTE_DIR}.new/.deployed && rm -rf ${REMOTE_DIR} && mv ${REMOTE_DIR}.new ${REMOTE_DIR}"
 
-echo "立ち上げます（罠: ${TRAP_BIND}:${TRAP_PORT}・${TRAP_BIND}:${TARPIT_PORT}・${TARPIT_ALT_BIND}:${TARPIT_ALT_PORT}、来客名簿のページ: ${VIEWER_BIND}:${VIEWER_PORT}）"
+echo "立ち上げます（罠: ${TRAP_BIND}:${TRAP_PORT}・${TRAP_BIND}:${TARPIT_PORT}・${TARPIT_ALT_BIND}:${TARPIT_ALT_PORT}・${TRAP_BIND}:${TELNET_PORT}、来客名簿のページ: ${VIEWER_BIND}:${VIEWER_PORT}）"
 ssh_ "cd ${REMOTE_DIR} && ${COMPOSE_ENV} docker compose -f docker/compose.yaml up -d --build --wait --wait-timeout 300 --remove-orphans"
 # 入口の nginx は、設定ファイル（docker/nginx.conf）を外から差し込んでいる。フォルダごと入れ替えたので、
 # 作り直さないと消えた古いファイルを見続け、nginx.conf だけ変えても効かない。入口だけは毎回作り直す

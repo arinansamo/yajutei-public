@@ -13,7 +13,7 @@
 #      本物の SSH が Tailscale の住所でだけ待ち受けるようになり、以後は Tailscale の中からだけ入れる
 #   5. 記録の置き場のディスクを付けるなら、ここで server/attach-data-volume.sh を流す（server/BACKUP.md）
 #   6. server/deploy.sh で罠を立ち上げ（22 番も SSH の時間稼ぎに回す）、Oracle のファイアウォール
-#      （VCN → Security → Default Security List → Security rules）で 80・22・2222 番を世界に開く
+#      （VCN → Security → Default Security List → Security rules）で 80・22・2222・23 番（TCP）を世界に開く
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then

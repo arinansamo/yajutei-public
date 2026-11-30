@@ -38,10 +38,24 @@ describe("AttackRecordSchema", () => {
         fakeRecords: 0,
         login: { username: "admin", password: "123456" },
       },
+      { ...tarpit, trap: "telnet", login: { username: "root", password: "xc3511" } },
+      { ...tarpit, trap: "telnet", login: null },
     ];
     for (const record of records) {
       expect(AttackRecordSchema.safeParse(record).success).toBe(true);
     }
+  });
+
+  it("Telnet の記録は、組み合わせの項目が無いものと、長すぎるものを弾く", () => {
+    expect(AttackRecordSchema.safeParse({ ...tarpit, trap: "telnet" }).success).toBe(false);
+    const long = "a".repeat(257);
+    expect(
+      AttackRecordSchema.safeParse({
+        ...tarpit,
+        trap: "telnet",
+        login: { username: long, password: "" },
+      }).success,
+    ).toBe(false);
   });
 
   it("時刻はミリ秒まで書いた UTC にそろえる", () => {

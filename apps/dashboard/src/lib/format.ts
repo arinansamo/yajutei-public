@@ -9,10 +9,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** 国の 2 文字を、日本語の国の名前にする。 */
 const REGION_NAMES = new Intl.DisplayNames(["ja"], { type: "region" });
 
-/** 罠の見せ名と、地球儀の弧の色。偽 WordPress は青、SSH の時間稼ぎはピンク。 */
+/** 罠の見せ名と、地球儀の弧の色。偽 WordPress は青、SSH の時間稼ぎはピンク、Telnet の時間稼ぎは橙。 */
 export const TRAPS: Readonly<Record<string, { name: string; color: string }>> = {
   wordpress: { name: "偽 WordPress", color: "#4aa8ff" },
   "ssh-tarpit": { name: "SSH の時間稼ぎ", color: "#ff5fae" },
+  telnet: { name: "Telnet の時間稼ぎ", color: "#ffa646" },
 };
 
 /** 知らない罠の色。 */
