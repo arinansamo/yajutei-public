@@ -3,7 +3,13 @@ import { Duplex } from "node:stream";
 import { type AttackRecord, AttackRecordSchema } from "@yajutei/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { readProxySource } from "../proxy-protocol.ts";
-import { createSshTarpit, randomLine, type SshTarpitOptions, sourceFromSocket } from "./tarpit.ts";
+import { PRE_BANNER_LINES } from "./lines.ts";
+import {
+  createSshTarpit,
+  preBannerLine,
+  type SshTarpitOptions,
+  sourceFromSocket,
+} from "./tarpit.ts";
 
 /** 条件が満たされるまで待つ。 */
 async function waitFor(check: () => boolean, timeoutMs = 2000) {
@@ -55,7 +61,7 @@ async function connectTo(port: number): Promise<Client> {
   clients.push(socket);
   let received = "";
   let closed = false;
-  socket.setEncoding("latin1");
+  socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
     received += chunk;
   });
@@ -86,20 +92,23 @@ function stuckSocket(): Socket {
 }
 
 describe("名乗りの前に送る行", () => {
-  it("表示できる ASCII の 3〜32 文字で、\\r\\n で終わる", () => {
-    expect(randomLine(() => 0)).toBe("   \r\n");
-    // 乱数が 1 を返しても、範囲からはみ出さない
-    expect(randomLine(() => 1)).toBe(`${"~".repeat(32)}\r\n`);
+  it("淫夢語録の一覧から選び、\\r\\n で終わる。乱数が 1 を返しても一覧からはみ出さない", () => {
+    expect(preBannerLine(() => 0)).toBe(`${PRE_BANNER_LINES[0]}\r\n`);
+    expect(preBannerLine(() => 1)).toBe(`${PRE_BANNER_LINES.at(-1)}\r\n`);
     for (let i = 0; i < 1000; i++) {
-      expect(randomLine(Math.random)).toMatch(/^[\x20-\x7e]{3,32}\r\n$/);
+      expect(PRE_BANNER_LINES).toContain(preBannerLine(Math.random).slice(0, -2));
     }
   });
 
-  it("たまたま SSH- で始まる形になっても、名乗りにならないよう先頭を変える", () => {
-    // 最初の乱数で長さを 5 文字に決め、続く乱数で S, S, H, -, X を選ばせる
-    const values = [2.5 / 30, ...[..."SSH-X"].map((c) => (c.charCodeAt(0) - 0x20 + 0.5) / 95)];
-    const random = () => values.shift() ?? 0;
-    expect(randomLine(random)).toBe("sSH-X\r\n");
+  it("一覧のどの行も、SSH の決まりを守る（SSH- で始まらない・改行を含まない・CR LF 込みで 255 バイト以内）", () => {
+    expect(PRE_BANNER_LINES.length).toBeGreaterThan(200);
+    expect(new Set(PRE_BANNER_LINES).size).toBe(PRE_BANNER_LINES.length);
+    for (const line of PRE_BANNER_LINES) {
+      expect(line.length, line).toBeGreaterThan(0);
+      expect(line.startsWith("SSH-"), line).toBe(false);
+      expect(line, line).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(`${line}\r\n`), line).toBeLessThanOrEqual(255);
+    }
   });
 });
 
@@ -110,14 +119,21 @@ describe("接続の送り元", () => {
 });
 
 describe("SSH の時間稼ぎ", () => {
-  it("名乗りを返さずに、意味の無い行を送り続ける", async () => {
+  it("名乗りを返さずに、淫夢語録の行を送り続ける", async () => {
     const { port } = await setup();
     const client = await connectTo(port);
     await waitFor(() => lines(client.received()).length >= 3);
     for (const line of lines(client.received())) {
-      expect(line).toMatch(/^[\x20-\x7e]{3,32}$/);
+      expect(PRE_BANNER_LINES).toContain(line);
       expect(line.startsWith("SSH-")).toBe(false);
     }
+  });
+
+  it("1 行目は、待ち時間を待たずに、つながってすぐ送る", async () => {
+    const { port } = await setup({ intervalMs: 60_000 });
+    const client = await connectTo(port);
+    await waitFor(() => lines(client.received()).length >= 1, 500);
+    expect(lines(client.received())).toHaveLength(1);
   });
 
   it("相手が切ったら、つながっていた時間の記録を 1 件だけ送る", async () => {
@@ -177,9 +193,8 @@ describe("SSH の時間稼ぎ", () => {
     const { server, records } = await setup({
       source: () => ({ ip: "198.51.100.7", port: 40000 }),
       intervalMs: 1,
-      // どの行も 32 文字 + \r\n の 34 バイトにして、2 行溜まったら上限を超えるようにする
-      maxBufferedBytes: 40,
-      random: () => 0.99,
+      // 1 行でも上限を超えるようにして、2 行目を送る前に切らせる
+      maxBufferedBytes: 1,
     });
     const socket = stuckSocket();
     server.emit("connection", socket);
