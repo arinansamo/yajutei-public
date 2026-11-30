@@ -49,6 +49,12 @@ const NOT_LEAKED = [
   "/wp-config.php.zip",
 ];
 
+/** 偽物のファイルの中身を文字で読む。無ければ空。 */
+function textOf(path: string): string {
+  const body = leakedFile(path)?.body ?? "";
+  return typeof body === "string" ? body : Buffer.from(body).toString();
+}
+
 /** 罠を作る。送られた記録もためておく。 */
 function setup(delays: readonly number[] = [1]) {
   const records: AttackRecord[] = [];
@@ -76,7 +82,7 @@ describe("偽の秘密のファイル", () => {
     for (const path of ["/credentials.json", "/service-account.json"]) {
       const res = await app.request(path);
       expect(res.headers.get("content-type"), path).toContain("application/json");
-      expect(() => JSON.parse(leakedFile(path)?.body ?? ""), path).not.toThrow();
+      expect(() => JSON.parse(textOf(path)), path).not.toThrow();
     }
   });
 
@@ -91,7 +97,7 @@ describe("偽の秘密のファイル", () => {
   it("中身に、実在のサービスの宛先を書かない", () => {
     const real = /github\.com|gitlab\.com|amazonaws\.com|googleapis\.com|google\.com|npmjs\.org/;
     for (const [path] of LEAKED) {
-      const body = leakedFile(path)?.body ?? "";
+      const body = textOf(path);
       expect(body, path).not.toMatch(real);
       // 宛先の名前は、localhost か、どこにも通じない .internal だけ
       for (const [, host] of body.matchAll(
@@ -108,9 +114,9 @@ describe("偽の秘密のファイル", () => {
     expect(source).not.toMatch(/npm_[A-Za-z0-9]{36}/);
     expect(source).not.toContain("BEGIN PRIVATE KEY");
     // 返す中身のほうは、鍵の形に見える
-    expect(leakedFile("/.aws/credentials")?.body).toMatch(/AKIA[0-9A-Z]{16}/);
-    expect(leakedFile("/.npmrc")?.body).toMatch(/npm_[A-Za-z0-9]{36}/);
-    expect(leakedFile("/service-account.json")?.body).toContain("BEGIN PRIVATE KEY");
+    expect(textOf("/.aws/credentials")).toMatch(/AKIA[0-9A-Z]{16}/);
+    expect(textOf("/.npmrc")).toMatch(/npm_[A-Za-z0-9]{36}/);
+    expect(textOf("/service-account.json")).toContain("BEGIN PRIVATE KEY");
   });
 
   it("返す前に待たせ、渡した偽物はページと 200 で記録に残る", async () => {

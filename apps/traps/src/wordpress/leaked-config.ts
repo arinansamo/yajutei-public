@@ -6,6 +6,7 @@
  * - 鍵の形の文字（AWS のアクセスキーや npm のトークン、秘密鍵の見出し）は、ここで組み立てる。
  *   鍵の形のままリポジトリに置くと、GitHub の秘密の見張りが本物と取り違えるため
  */
+import { buildFakeRepo, type FakeCommit } from "./fake-git.ts";
 
 /** 偽の AWS のアクセスキー ID。形だけ本物に似せる。 */
 const AWS_ACCESS_KEY_ID = ["AK", "IA", "YAJUSENPAI114514"].join("");
@@ -22,20 +23,20 @@ const PRIVATE_KEY = [
   ["-----END", "PRIVATE KEY-----"].join(" "),
   "",
 ].join("\n");
-/** 偽のコミットの番号。数字の冗談を 40 文字の 16 進数に並べる。 */
-const COMMITS = ["1145141919810", "8101145141919", "3643641919810", "1919810114514"].map((digits) =>
-  digits.repeat(4).slice(0, 40),
-);
+/** 偽のサービスアカウントの鍵の番号（40 文字の 16 進数）。 */
+const PRIVATE_KEY_ID = "1145141919810".repeat(4).slice(0, 40);
 /** どこにも通じない git の置き場所。 */
 const GIT_REMOTE = "https://yaju:114514@git.internal/yaju/site.git";
 
 /**
  * 漏れた .env のふりを作る。
  * @param appEnv APP_ENV に書く名前
+ * @param password DB と管理画面の合言葉
+ * @param note 先頭に足す行（版の覚え書きなど）
  * @returns .env の中身
  */
-function fakeEnv(appEnv: string): string {
-  return `APP_ENV=${appEnv}
+function fakeEnv(appEnv: string, password = "114514", note = ""): string {
+  return `${note}APP_ENV=${appEnv}
 APP_DEBUG=${appEnv === "local" ? "true" : "false"}
 APP_URL=http://localhost
 
@@ -44,11 +45,11 @@ DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_DATABASE=wordpress
 DB_USERNAME=yaju
-DB_PASSWORD=114514
+DB_PASSWORD=${password}
 
 # 管理画面も同じ（あとで変える）
 WP_ADMIN_USER=yaju
-WP_ADMIN_PASSWORD=114514
+WP_ADMIN_PASSWORD=${password}
 
 MAIL_HOST=mail.internal
 MAIL_PORT=587
@@ -121,14 +122,48 @@ const FAKE_GIT_CONFIG = `[core]
 	email = yaju@localhost
 `;
 
-/** 漏れた .git/logs/HEAD のふり。鍵を入れて消した跡があるように見せる。 */
-const FAKE_GIT_LOG = [
-  `${"0".repeat(40)} ${COMMITS[0]} yaju <yaju@localhost> 1145141919 +0900\tcommit (initial): 最初の一歩`,
-  `${COMMITS[0]} ${COMMITS[1]} yaju <yaju@localhost> 1145151919 +0900\tcommit: 本番の鍵を入れた（あとで消す）`,
-  `${COMMITS[1]} ${COMMITS[2]} yaju <yaju@localhost> 1145161919 +0900\tcommit: 鍵を消した（消したとは言ってない）`,
-  `${COMMITS[2]} ${COMMITS[3]} yaju <yaju@localhost> 1145171919 +0900\tpull: Fast-forward`,
-  "",
-].join("\n");
+/** 偽のリポジトリのコミットの説明。順に繰り返す。 */
+const COMMIT_MESSAGES = [
+  "本番の鍵を入れた（あとで消す）",
+  "鍵を消した（消したとは言ってない）",
+  "直した",
+  "直した（直ってない）",
+  "とりあえず動く",
+  "合言葉を変えた",
+  "wip",
+] as const;
+/** 偽のリポジトリのコミットの数。git の中身を落とす道具が、1 つずつ取りに来るあいだ待たせる。 */
+const FAKE_REPO_COMMITS = 810;
+/** 偽のリポジトリの .env に、コミットごとに順に入れる合言葉（偽の管理画面に入れるもの）。 */
+const FAKE_REPO_PASSWORDS = ["114514", "1919810", "810"] as const;
+
+/**
+ * 偽のリポジトリのコミットを、古い順に作る。.env はコミットごとに版と合言葉が変わるので、どのコミットにも新しい中身がある。
+ * @returns 古い順のコミット
+ */
+function fakeRepoCommits(): FakeCommit[] {
+  return Array.from({ length: FAKE_REPO_COMMITS }, (_, index) => ({
+    files: {
+      ".env": fakeEnv(
+        "production",
+        FAKE_REPO_PASSWORDS[index % FAKE_REPO_PASSWORDS.length],
+        `# 第 ${index + 1} 版\n`,
+      ),
+      "README.md": "# site\n\n本番の鍵は .env に入れてある（公開しないこと）\n",
+      "wp-config.php": FAKE_WP_CONFIG,
+    },
+    message:
+      index === 0 ? "最初の一歩" : (COMMIT_MESSAGES[(index - 1) % COMMIT_MESSAGES.length] ?? "wip"),
+    time: 1_700_000_000 + index * 45_000,
+  }));
+}
+
+/** 偽のリポジトリの .git の中身。起動するときに一度だけ組み立てる。 */
+const FAKE_REPO = buildFakeRepo({
+  commits: fakeRepoCommits(),
+  config: FAKE_GIT_CONFIG,
+  author: "yaju <yaju@localhost>",
+});
 
 /** 漏れた AWS の鍵のふり。 */
 const FAKE_AWS_CREDENTIALS = `[default]
@@ -146,7 +181,7 @@ const FAKE_SERVICE_ACCOUNT = `${JSON.stringify(
   {
     type: "service_account",
     project_id: "yaju-114514",
-    private_key_id: COMMITS[0],
+    private_key_id: PRIVATE_KEY_ID,
     private_key: PRIVATE_KEY,
     client_email: "deploy@yaju-114514.iam.internal",
     client_id: "114514191981011451419",
@@ -180,7 +215,7 @@ const FIXED_FILES: ReadonlyMap<string, LeakedFile> = new Map([
 ]);
 
 /** 偽物のファイルの中身と種類。 */
-export type LeakedFile = { contentType: string; body: string };
+export type LeakedFile = { contentType: string; body: string | Uint8Array<ArrayBuffer> };
 
 /** 文字のファイル。 */
 function text(body: string): LeakedFile {
@@ -194,8 +229,8 @@ function json(body: string): LeakedFile {
 
 /** .env の仲間。フォルダの下（3 段まで）と、末尾の違うもの（.env.production など）。 */
 const ENV_PATH = /^(?:\/[\w.-]+){0,3}\/\.env(?:\.(\w+))?$/;
-/** git の中身。フォルダの下（3 段まで）も。 */
-const GIT_PATH = /^(?:\/[\w.-]+){0,3}\/\.git\/(config|HEAD|logs\/HEAD)$/;
+/** git の中身（.git の下の置き場所）。フォルダの下（3 段まで）も。 */
+const GIT_PATH = /^(?:\/[\w.-]+){0,3}\/\.git\/([\w./-]+)$/;
 /** wp-config.php のバックアップ。wp-config.php そのものは本物なら実行されて中身が出ないので、含めない。 */
 const WP_CONFIG_BACKUP_PATH =
   /^\/wp-config(?:\.php)?(?:\.(?:bak|backup|old|orig|save|txt|dist)|~)$/;
@@ -225,10 +260,13 @@ export function leakedFile(pathname: string): LeakedFile | null {
   if (fixed !== undefined) return fixed;
   const env = ENV_PATH.exec(pathname);
   if (env !== null) return text(fakeEnv(appEnvFor(env[1])));
-  const git = GIT_PATH.exec(pathname);
-  if (git !== null) {
-    if (git[1] === "HEAD") return text("ref: refs/heads/main\n");
-    return text(git[1] === "config" ? FAKE_GIT_CONFIG : FAKE_GIT_LOG);
+  const gitPath = GIT_PATH.exec(pathname)?.[1];
+  const gitFile = gitPath === undefined ? undefined : FAKE_REPO.get(gitPath);
+  if (gitPath !== undefined && gitFile !== undefined) {
+    // 縮めた中身は、本物の nginx と同じく種類の分からないファイルとして返す
+    return gitPath.startsWith("objects/")
+      ? { contentType: "application/octet-stream", body: gitFile }
+      : text(Buffer.from(gitFile).toString());
   }
   if (WP_CONFIG_BACKUP_PATH.test(pathname)) return text(FAKE_WP_CONFIG);
   if (PHP_CONFIG_BACKUP_PATH.test(pathname)) return text(FAKE_PHP_CONFIG);
