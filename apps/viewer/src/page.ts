@@ -6,6 +6,7 @@
  * raw() や、文字列をつないだ HTML は、攻撃者が送った文字には絶対に使わない（raw() はこのファイルで書いた CSS だけに使う）。
  */
 import { html, raw } from "hono/html";
+import { type BucketUsageState, formatFinePercent, type TierUsage } from "./bucket.ts";
 import type { Label } from "./label.ts";
 import { JST_OFFSET_MS, type Summary, type Visit } from "./summary.ts";
 import { type DbUsage, formatBytes, formatPercent, type UsageLevel, usageLevel } from "./usage.ts";
@@ -39,6 +40,29 @@ const USAGE_LOOKS: Readonly<Record<UsageLevel, { className: string; note: string
   full: { className: "usage-full", note: "（9 割を超えました。もうすぐ満杯）" },
 };
 
+/** 控えの置き場の層。 */
+type Tier = "standard" | "archive";
+
+/** 控えの置き場の層ごとの、見出しと、止める線に近づいたときに見出しに添える言葉。 */
+const TIER_LOOKS: Readonly<Record<Tier, { title: string; notes: Record<UsageLevel, string> }>> = {
+  standard: {
+    title: "控えの置き場（Standard）",
+    notes: {
+      ok: "",
+      warn: "（7 割を超えました。残せる控えが減ります）",
+      full: "（9 割を超えました。古い控えから消して入れ替えます）",
+    },
+  },
+  archive: {
+    title: "古い記録の置き場（Archive）",
+    notes: {
+      ok: "",
+      warn: "（7 割を超えました）",
+      full: "（9 割を超えました。もうすぐ引っ越せなくなります）",
+    },
+  },
+};
+
 /** 札ごとの見た目の名前（CSS のクラス）。 */
 const LABEL_CLASSES: Readonly<Record<Label, string>> = {
   攻撃: "tag-attack",
@@ -62,6 +86,7 @@ h2{margin:32px 0 12px;font-size:16px;color:var(--cyan);text-shadow:0 0 6px rgba(
 .card .num{display:block;font-size:30px;color:var(--green);text-shadow:0 0 10px rgba(57,255,136,.55);white-space:nowrap}
 .card.cyan .num{color:var(--cyan);text-shadow:0 0 10px rgba(61,224,255,.55)}
 .card .of{display:block;color:var(--dim);font-size:12px}
+.card .num.none{color:var(--dim);text-shadow:none;font-size:20px}
 .bar{display:block;height:6px;margin:6px 0 4px;background:var(--line);border-radius:3px;overflow:hidden}
 .bar span{display:block;height:100%;background:var(--green)}
 .card.usage-warn{border-color:var(--amber)}
@@ -82,6 +107,7 @@ td.mono{color:var(--cyan);word-break:break-all}
 .tag-scout{color:var(--amber)}
 .tag-other{color:var(--dim)}
 .repeat{color:var(--cyan);white-space:nowrap}
+.sub.stale{color:var(--amber)}
 .empty{margin-top:32px;padding:24px;text-align:center;color:var(--dim);border:1px dashed var(--line);border-radius:6px}
 footer{margin-top:32px;color:var(--dim);font-size:12px}
 @media (max-width:480px){.cols{grid-template-columns:1fr}.card .num{font-size:24px}}
@@ -92,9 +118,15 @@ footer{margin-top:32px;color:var(--dim);font-size:12px}
  * @param summary DB から読んだ中身。DB や表がまだ無ければ null
  * @param now 今の時刻（最終更新として出す）
  * @param usage DB の使い具合（満杯メーター）。DB のファイルがまだ無いか、測らないなら null
+ * @param bucket 控えの置き場（Object Storage のバケット）に置いた量を読んだ結果。出さないなら null
  * @returns HTML
  */
-export function renderPage(summary: Summary | null, now: Date, usage: DbUsage | null = null): Html {
+export function renderPage(
+  summary: Summary | null,
+  now: Date,
+  usage: DbUsage | null = null,
+  bucket: BucketUsageState | null = null,
+): Html {
   return html`<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -109,7 +141,7 @@ export function renderPage(summary: Summary | null, now: Date, usage: DbUsage | 
 <main>
 <h1>野獣邸 来客名簿</h1>
 <p class="sub">罠に来た客の記帳。${REFRESH_SECONDS} 秒ごとにひとりでに読み直します</p>
-${summary === null || summary.total === 0 ? emptyBody(summary, usage) : filledBody(summary, usage)}
+${summary === null || summary.total === 0 ? emptyBody(summary, usage, bucket) : filledBody(summary, usage, bucket)}
 <footer>最終更新 <span class="mono">${formatJst(now.toISOString())}</span>（日本時間）</footer>
 </main>
 </body>
@@ -117,16 +149,22 @@ ${summary === null || summary.total === 0 ? emptyBody(summary, usage) : filledBo
 }
 
 /**
- * 来客がまだいないときの中身。上限を超えて数だけ数えた分と、満杯メーターは、あれば出す。
+ * 来客がまだいないときの中身。上限を超えて数だけ数えた分と、満杯メーターと、控えの置き場のメーターは、あれば出す。
  * @param summary DB から読んだ中身。DB や表がまだ無ければ null
  * @param usage DB の使い具合。測れなければ null
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
  */
-function emptyBody(summary: Summary | null, usage: DbUsage | null): Html {
+function emptyBody(
+  summary: Summary | null,
+  usage: DbUsage | null,
+  bucket: BucketUsageState | null,
+): Html {
   const overflow = summary?.overflowCounted ?? 0;
   return html`<div class="empty">まだ来客なし。アイスティーを冷やして待ちましょう</div>
 ${
-  overflow > 0 || usage !== null
-    ? html`<div class="cards">${overflow > 0 ? overflowCard(overflow) : ""}${usage === null ? "" : usageCard(usage)}</div>`
+  overflow > 0 || usage !== null || bucket !== null
+    ? html`<div class="cards">${overflow > 0 ? overflowCard(overflow) : ""}${usage === null ? "" : usageCard(usage)}${bucketCards(bucket)}</div>
+${bucketNote(bucket)}`
     : ""
 }`;
 }
@@ -150,6 +188,54 @@ function usageCard(usage: DbUsage): Html {
   // 棒の長さは 100% で止める（WAL の一時ファイルの分で、上限を少し超えて見えることがある）
   const width = Math.min(100, Math.max(0, (usage.usedBytes / usage.maxBytes) * 100)).toFixed(1);
   return html`<div class="card ${look.className}"><span class="k">記録の置き場${look.note}</span><span class="num">${percent}</span><span class="bar"><span style="width:${width}%"></span></span><span class="of">${formatBytes(usage.usedBytes)} / ${formatBytes(usage.maxBytes)}</span></div>`;
+}
+
+/**
+ * 控えの置き場（Object Storage のバケット）のメーターの札。層ごとに 1 枚ずつ出す。
+ * 大きな数字は止める線に対する割合、その下に置いた量と止める線、無料の枠に対する割合を出す。
+ * 止める線の 7 割を超えたら黄色、9 割を超えたら赤にする（満杯メーターと同じ）。
+ * まだ数えていない・読めないときは、そう書いた札を 1 枚だけ出す。
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
+ */
+function bucketCards(bucket: BucketUsageState | null): Html | string {
+  if (bucket === null) return "";
+  if (bucket.state !== "counted") {
+    const message =
+      bucket.state === "missing"
+        ? "まだ数えていません。毎晩の控え（日本時間 3 時半ごろ）が動くと出ます"
+        : "数えた結果（bucket-usage.json）を読めませんでした";
+    return html`<div class="card"><span class="k">控えの置き場</span><span class="num none">—</span><span class="of">${message}</span></div>`;
+  }
+  return html`${tierCard("standard", bucket.usage.standard)}${tierCard("archive", bucket.usage.archive)}`;
+}
+
+/**
+ * 控えの置き場の層ひとつ分の札。
+ * @param kind 層
+ * @param tier 層に置いた量と、止める線・無料の枠
+ */
+function tierCard(kind: Tier, tier: TierUsage): Html {
+  const look = TIER_LOOKS[kind];
+  const level = usageLevel({ usedBytes: tier.bytes, maxBytes: tier.limitBytes });
+  const width = Math.min(100, (tier.bytes / tier.limitBytes) * 100).toFixed(1);
+  return html`<div class="card ${USAGE_LOOKS[level].className}"><span class="k">${look.title}${look.notes[level]}</span><span class="num">${formatFinePercent(tier.bytes, tier.limitBytes)}</span><span class="bar"><span style="width:${width}%"></span></span><span class="of">${formatBytes(tier.bytes)} / 止める線 ${formatBytes(tier.limitBytes)}（${formatCount(tier.objects)} 個）</span><span class="of">無料の枠 ${formatBytes(tier.freeBytes)} の ${formatFinePercent(tier.bytes, tier.freeBytes)}</span></div>`;
+}
+
+/**
+ * 控えの置き場のメーターの下に添える、数えた時刻の断り書き。
+ * 数えてから時間がたちすぎていたら、毎晩の控えが止まっているかもしれないと目立たせる。
+ * ほかの層（野獣邸は置かない）に置いたものがあれば、それも書く。
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
+ */
+function bucketNote(bucket: BucketUsageState | null): Html | string {
+  if (bucket === null || bucket.state !== "counted") return "";
+  const { usage, stale } = bucket;
+  return html`<p class="sub bucket-counted${stale ? " stale" : ""}">控えの置き場（バケット <span class="mono">${usage.bucket}</span>）は <span class="mono">${formatJst(usage.countedAt)}</span>（日本時間）に数えたもの${stale ? "。1 日半より前なので、毎晩の控えが止まっていないか確かめてください" : "。毎晩の控えと、古い記録を引っ越した回に数え直します"}</p>
+${
+  usage.other.objects === 0
+    ? ""
+    : html`<p class="sub stale bucket-other">ほかの層にも ${formatBytes(usage.other.bytes)}（${formatCount(usage.other.objects)} 個）置いてあります。野獣邸は置かないものなので、コンソールで確かめてください</p>`
+}`;
 }
 
 /**
@@ -197,8 +283,13 @@ ${
  * 来客がいるときの中身。大きな数字・罠ごとの内訳・番付・新しい来客の一覧。
  * @param summary DB から読んだ中身
  * @param usage DB の使い具合。測れなければ null
+ * @param bucket 控えの置き場に置いた量を読んだ結果。出さないなら null
  */
-function filledBody(summary: Summary, usage: DbUsage | null): Html {
+function filledBody(
+  summary: Summary,
+  usage: DbUsage | null,
+  bucket: BucketUsageState | null,
+): Html {
   return html`<div class="cards">
 <div class="card"><span class="k">これまでの来客</span><span class="num">${formatCount(summary.total)}</span></div>
 <div class="card"><span class="k">今日の来客（日本時間）</span><span class="num">${formatCount(summary.today)}</span></div>
@@ -206,7 +297,9 @@ function filledBody(summary: Summary, usage: DbUsage | null): Html {
 <div class="card"><span class="k">奪った時間（迫真）</span><span class="num">${formatHeldTotal(summary.heldMs)}</span></div>
 ${overflowCard(summary.overflowCounted)}
 ${usage === null ? "" : usageCard(usage)}
+${bucketCards(bucket)}
 </div>
+${bucketNote(bucket)}
 ${overflowNote(summary)}
 ${spillNote(summary.spilled.sources, "送り元の表", "送り元の数")}
 

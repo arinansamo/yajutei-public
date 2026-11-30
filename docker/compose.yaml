@@ -143,7 +143,9 @@ services:
       DB_MAX_BYTES: "${DB_MAX_BYTES:-10737418240}"
     volumes:
       # 記録係と同じ DB を、読み取り専用で借りる。ページが乗っ取られても、来客名簿を書き換えたり消したりできない。
-      # SQLite は、WAL の DB の -wal と -shm がすでにあれば、読み取り専用の場所でも読める（記録係が開いているあいだはある）
+      # SQLite は、WAL の DB の -wal と -shm がすでにあれば、読み取り専用の場所でも読める（記録係が開いているあいだはある）。
+      # 控えの置き場（Object Storage のバケット）の使用量も、サーバーの上の仕組みがここに書く bucket-usage.json を読むだけ
+      # （この箱はバケットに触らない。server/BACKUP.md）
       - ${RECORDER_DATA_DIR:-/srv/yajutei/data}:/data:ro
     ports:
       # 既定は手元だけ。サーバーでは VIEWER_BIND=0.0.0.0 にし、Tailscale から来た通信だけを

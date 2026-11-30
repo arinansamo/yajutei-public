@@ -188,6 +188,106 @@ BACKUP_KEEP=14
 BACKUP_MAX_BYTES=8589934592
 ENV
 fi
+# バケットに置いた量を層ごとに数え、来客名簿が読む小さな JSON に書く（server/BACKUP.md の「控えの置き場のメーター」）。
+# 来客名簿の箱には身分証も外への通信も持たせないので、数えるのはバケットに触る仕組み（毎晩の控えと引っ越し）の側にする
+cat > /opt/yajutei-backup/bucket_usage.py <<'PY'
+"""Object Storage のバケットに置いた量を層ごとに数え、JSON に書く（server/setup.sh が置いたもの）。
+
+使い方: bucket_usage.py <書く先の JSON>
+バケットは BACKUP_BUCKET、層ごとの止める線は BACKUP_MAX_BYTES（Standard）と ARCHIVE_MAX_BYTES（Archive）。
+このサーバー自身を身分証にして、バケットの一覧を 1 回読むだけ（書き込み・消す操作はしない）。
+書き途中を読ませないよう、同じフォルダの一時ファイルに書いてから名前を付け替える。
+"""
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+import oci
+
+# Always Free の Object Storage の枠。Standard と Archive で別々に 10 GiB ずつ
+FREE_BYTES = 10 * 1024**3
+
+
+def limit(name: str, default: int) -> int:
+    value = int(os.environ.get(name, str(default)))
+    # 来客名簿は、止める線が 0 以下の JSON を壊れているとみなして全部捨てるので、書く前に止めて原因を出す
+    if value < 1:
+        sys.exit(f"{name} が 1 より小さいので数えません（いま {value}。/etc/yajutei の決まりを確かめてください）")
+    return min(value, FREE_BYTES)
+
+
+def main() -> None:
+    out = sys.argv[1]
+    bucket = os.environ["BACKUP_BUCKET"]
+    # 止める線は、Oracle に問い合わせる前に確かめる
+    standard_limit = limit("BACKUP_MAX_BYTES", 8 * 1024**3)
+    archive_limit = limit("ARCHIVE_MAX_BYTES", 9 * 1024**3)
+    signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+    client = oci.object_storage.ObjectStorageClient(config={"region": signer.region}, signer=signer)
+    namespace = client.get_namespace().data
+    objects = oci.pagination.list_call_get_all_results(
+        client.list_objects, namespace, bucket, fields="name,size,storageTier"
+    ).data.objects
+
+    # 料金の枠は層ごとなので、名前ではなく層で分ける。知らない層（InfrequentAccess など）は other に入れる
+    tiers = {"Standard": [0, 0], "Archive": [0, 0]}
+    other = [0, 0]
+    for obj in objects:
+        total = tiers.get(obj.storage_tier, other)
+        total[0] += obj.size or 0
+        total[1] += 1
+
+    def tier(key: str, limit_bytes: int) -> dict:
+        return {"bytes": tiers[key][0], "objects": tiers[key][1], "limitBytes": limit_bytes, "freeBytes": FREE_BYTES}
+
+    data = {
+        "version": 1,
+        "countedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bucket": bucket,
+        "standard": tier("Standard", standard_limit),
+        "archive": tier("Archive", archive_limit),
+        "other": {"bytes": other[0], "objects": other[1]},
+    }
+    fd, tmp = tempfile.mkstemp(prefix=".bucket-usage.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(out)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(data, file)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        # 来客名簿の箱（番号 1000）が読めるように
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    print(
+        f"バケットに置いた量: Standard {tiers['Standard'][0]} バイト（{tiers['Standard'][1]} 個）、"
+        f"Archive {tiers['Archive'][0]} バイト（{tiers['Archive'][1]} 個）"
+    )
+
+
+if __name__ == "__main__":
+    main()
+PY
+cat > /usr/local/sbin/yajutei-bucket-usage <<'SH'
+#!/bin/sh
+# バケットに置いた量を層ごとに数え、来客名簿が読む JSON（記録の置き場の bucket-usage.json）に書く（server/setup.sh が置いたもの）。
+# 毎晩の控え（yajutei-backup）と、引っ越しでアーカイブに置いた回（yajutei-archive）の終わりに呼ばれる。手で流してもよい
+set -eu
+. /etc/yajutei/backup.env
+# 引っ越しの決まりが無ければ（setup.sh の途中など）、bucket_usage.py の既定の 9 GiB を使う
+ARCHIVE_ENV="${ARCHIVE_ENV_FILE:-/etc/yajutei/archive.env}"
+if [ -r "$ARCHIVE_ENV" ]; then . "$ARCHIVE_ENV"; fi
+export BACKUP_BUCKET BACKUP_MAX_BYTES
+if [ -n "${ARCHIVE_MAX_BYTES:-}" ]; then export ARCHIVE_MAX_BYTES; fi
+exec /opt/yajutei-backup/venv/bin/python /opt/yajutei-backup/bucket_usage.py \
+  "${BUCKET_USAGE_FILE:-/srv/yajutei/data/bucket-usage.json}"
+SH
+chmod 755 /usr/local/sbin/yajutei-bucket-usage
 cat > /opt/yajutei-backup/upload.py <<'PY'
 """記録の DB の控え（圧縮したファイル）を Object Storage に置き、古いものを消す（server/setup.sh が置いたもの）。
 
@@ -283,7 +383,14 @@ docker exec yajutei-recorder-1 node -e '
 '
 zstd -q -19 "$DATA_DIR/$SNAPSHOT" -o "$WORK/attacks-$STAMP.sqlite.zst"
 echo "控えを取りました: $(du -h "$DATA_DIR/$SNAPSHOT" | cut -f1) → 圧縮して $(du -h "$WORK/attacks-$STAMP.sqlite.zst" | cut -f1)"
+# 置くのに失敗しても、古いものを消したあとかもしれないので、バケットに置いた量は数え直す（来客名簿のメーター）。
+# 数えるのに失敗しても控えは失敗にしない。置くのに失敗したときは、その失敗で終わる
+set +e
 /opt/yajutei-backup/venv/bin/python /opt/yajutei-backup/upload.py "$WORK/attacks-$STAMP.sqlite.zst"
+STATUS=$?
+set -e
+/usr/local/sbin/yajutei-bucket-usage || echo "バケットに置いた量を数えられませんでした（来客名簿のメーターは前の値のまま）" >&2
+exit "$STATUS"
 SH
 chmod 755 /usr/local/sbin/yajutei-backup
 cat > /etc/systemd/system/yajutei-backup.service <<'UNIT'
@@ -508,7 +615,14 @@ NAME="attacks-upto-$CUTOFF-$STAMP.sqlite.zst"
 zstd -q -19 "$DATA_DIR/$ARCHIVE_FILE" -o "$WORK/$NAME"
 # 覚え書きは置く前に書く（置いたあと、書く前に落ちても、次の回に重ねて置かないように）
 printf '%s %s %s %s\n' "${ARCHIVE_PREFIX}${NAME}" "$CUTOFF" "$EXPORTED_ROWS" "$(stat -c %s "$WORK/$NAME")" > "$STATE"
+# 置いたあと（大きさが合わず失敗にしたときも、置いたものは残る）は、バケットに置いた量を数え直す（来客名簿のメーター）。
+# 数えるのに失敗しても引っ越しは止めない。置くのに失敗したときは、その失敗で終わる（DB からは消さない）
+set +e
 upload "$WORK/$NAME"
+STATUS=$?
+set -e
+/usr/local/sbin/yajutei-bucket-usage || echo "バケットに置いた量を数えられませんでした（来客名簿のメーターは前の値のまま）" >&2
+if [ "$STATUS" -ne 0 ]; then exit "$STATUS"; fi
 DELETED="$(run delete "$CUTOFF" "$EXPORTED_ROWS")"
 rm -f "$STATE"
 echo "DB から消しました: $(field "$DELETED" deleted) 件（$(field "$EXPORTED" firstStartedAt) 〜 $(field "$EXPORTED" lastStartedAt)）"

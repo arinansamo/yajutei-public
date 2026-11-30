@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { readAsset } from "./assets.ts";
+import type { BucketUsageState } from "./bucket.ts";
 import { createGlobeFeed, type GlobeEvent, type GlobeFeed } from "./feed.ts";
 import { readGlobePlace, readGlobeSummary } from "./globe.ts";
 import { renderPage } from "./page.ts";
@@ -21,6 +22,11 @@ export type ViewerOptions = {
   excludeSources?: readonly string[];
   /** DB の使い具合（満杯メーター）を測る口。DB のファイルがまだ無ければ null を返す。既定は測らない */
   usage?: () => DbUsage | null;
+  /**
+   * 控えの置き場（Object Storage のバケット）に置いた量を読む口。来客名簿のページにだけ出す。既定は出さない（null）。
+   * バケットを数えるのはサーバーの上の仕組みで、ここでは数えた結果のファイルを読むだけにする（箱から外へは出ない）
+   */
+  bucketUsage?: () => BucketUsageState | null;
   /** 来客の地球儀の組み立て済みのファイルのフォルダ（apps/dashboard の dist）。null なら、来客の地球儀のページは配らない */
   dashboardDir?: string | null;
   /** 来客の地球儀の LIVE の出来事を配る口。既定は、ここで作る（DB を 2 秒ごとに見る） */
@@ -75,6 +81,7 @@ export function createViewerApp({
   now = () => new Date(),
   excludeSources = [],
   usage = () => null,
+  bucketUsage = () => null,
   dashboardDir = null,
   feed = createGlobeFeed({ openDb, now, excludeSources, usage }),
   maxLiveClients = 8,
@@ -97,7 +104,7 @@ export function createViewerApp({
     const at = now();
     const db = openDb();
     const summary = db === null ? null : readSummary(db, { now: at, excludeSources });
-    return c.html(renderPage(summary, at, usage()));
+    return c.html(renderPage(summary, at, usage(), bucketUsage()));
   });
 
   // ---- 来客の地球儀の、読むだけの口 ----
