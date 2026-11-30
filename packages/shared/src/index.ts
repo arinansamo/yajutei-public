@@ -28,10 +28,7 @@ export { networkKey, sourceKey } from "./source-key.ts";
 /** 罠の種類の一覧。 */
 export const TRAP_KINDS = ["wordpress", "ssh-tarpit"] as const;
 
-/**
- * SSH の時間稼ぎが、名乗りの前の行を 1 行送るごとの待ち時間（ミリ秒）。
- * 罠はこの間隔で送り、来客の地球儀は渡した行の数をこの間隔で見積もるので、両方がここを使う。
- */
+/** SSH の時間稼ぎが、名乗りの前の行を 1 行送るごとの待ち時間（ミリ秒）。 */
 export const PRE_BANNER_INTERVAL_MS = 10_000;
 
 /** 罠の種類。攻撃がどの罠に来たかを表す。 */

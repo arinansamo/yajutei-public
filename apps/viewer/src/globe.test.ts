@@ -8,14 +8,7 @@ import { createViewerApp, parseEventId, VIEWER_CSP } from "./app.ts";
 import { readAsset } from "./assets.ts";
 import { type BucketUsage, type BucketUsageState, parseBucketUsage } from "./bucket.ts";
 import { createGlobeFeed, type GlobeEvent } from "./feed.ts";
-import {
-  estimateMemeLines,
-  type GlobeSummary,
-  jstDayRange,
-  MEME_LINES_SINCE_HOUR,
-  readGlobePlace,
-  readGlobeSummary,
-} from "./globe.ts";
+import { type GlobeSummary, jstDayRange, readGlobePlace, readGlobeSummary } from "./globe.ts";
 
 /** 今の時刻。日本時間で 2026-11-29 12:00（UTC の 03 時）。 */
 const NOW = new Date("2026-11-29T03:00:00.000Z");
@@ -164,8 +157,6 @@ describe("来客の地球儀の、初めに読む分", () => {
       countries: 2,
       heldMs: 1500 + 3 * 200 + 600_000 + 300_000 + 10,
       logins: 1,
-      // SSH の時間稼ぎが淫夢語録を送り始める前の記録だけなので 0
-      memeLines: 0,
       usage,
       bucket: { state: "missing" },
     });
@@ -252,56 +243,6 @@ describe("来客の地球儀の、初めに読む分", () => {
     const { reader } = setupDb(ROWS);
     reader.close();
     expect(() => readGlobeSummary(reader, { now: NOW, excludeSources: [] }, null)).toThrow();
-  });
-});
-
-describe("渡した淫夢語録の数", () => {
-  it("接続の数と長さの合計から、切り捨ての偏りを打ち消して見積もる。どの接続にも少なくとも 1 行は届く", () => {
-    expect(estimateMemeLines(0, 0)).toBe(0);
-    // 1 本 21.5 秒なら、0・10・20 秒の 3 行（0.5 + 2.15 = 2.65 → 3）
-    expect(estimateMemeLines(1, 21_500)).toBe(3);
-    // すぐ切った 4 本でも、4 行は届いている
-    expect(estimateMemeLines(4, 400)).toBe(4);
-    // 25 秒ずつ 10 本なら、本当は 3 行ずつの 30 行（5 + 25 = 30）
-    expect(estimateMemeLines(10, 250_000)).toBe(30);
-  });
-
-  it("SSH の時間稼ぎが淫夢語録を送り始めた時間からの分だけを数え、偽 WordPress は数えない", async () => {
-    const after = new Date("2026-11-30T14:00:00.000Z");
-    const rows: Row[] = [
-      // 送り始める前（数えない）
-      {
-        trap: "ssh-tarpit",
-        startedAt: "2026-11-30T12:30:00.000Z",
-        heldMs: 60_000,
-        sourceIp: "192.0.2.1",
-      },
-      // 送り始めたあと。21.5 秒と 9 秒（同じ送り元が 2 回）
-      {
-        trap: "ssh-tarpit",
-        startedAt: `${MEME_LINES_SINCE_HOUR}:05:00.000Z`,
-        heldMs: 21_500,
-        sourceIp: "192.0.2.2",
-      },
-      {
-        trap: "ssh-tarpit",
-        startedAt: `${MEME_LINES_SINCE_HOUR}:10:00.000Z`,
-        heldMs: 9_000,
-        sourceIp: "192.0.2.3",
-        repeat: 2,
-      },
-      {
-        trap: "wordpress",
-        startedAt: `${MEME_LINES_SINCE_HOUR}:20:00.000Z`,
-        heldMs: 5_000,
-        sourceIp: "192.0.2.4",
-        detail: wp("/"),
-      },
-    ];
-    const { reader } = setupDb(rows);
-    const summary = readGlobeSummary(reader, { now: after, excludeSources: [] }, null);
-    // 3 本・合計 39.5 秒 → 1.5 + 3.95 = 5.45 → 5（本当は 3 + 1 + 1 = 5 行）
-    expect(summary?.stats.memeLines).toBe(5);
   });
 });
 

@@ -15,7 +15,7 @@ export type SshTarpitOptions = {
   source: (socket: Socket) => Source | null | Promise<Source | null>;
   /** 今の時刻（テストでは差し替える） */
   now?: () => Date;
-  /** 1 行ごとの待ち時間（ミリ秒）。既定は PRE_BANNER_INTERVAL_MS（来客の地球儀の見積もりと同じ値） */
+  /** 1 行ごとの待ち時間（ミリ秒）。既定は PRE_BANNER_INTERVAL_MS */
   intervalMs?: number;
   /** 同時に待たせる数の上限。超えた接続はすぐに切り、記録しない */
   maxConnections?: number;
