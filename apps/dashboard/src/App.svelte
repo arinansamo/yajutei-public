@@ -16,7 +16,7 @@ import StatCards from "./components/StatCards.svelte";
 import TrapBreakdown from "./components/TrapBreakdown.svelte";
 import { connectLive, fetchPlace, fetchSummary } from "./lib/api";
 import { countryName, isTodayJst } from "./lib/format";
-import type { Arc, View } from "./lib/globe";
+import { type Arc, arcRates, pickWeighted, type View } from "./lib/globe";
 import { regionOf } from "./lib/region";
 import type {
   CityCount,
@@ -30,16 +30,20 @@ import type {
 
 /** 「いま来た客」に並べておく数の上限。 */
 const FEED_SIZE = 200;
-/** 地球儀に一度に飛ばしておく弧の数の上限と、弧を消すまでの時間（ミリ秒）。 */
-const ARC_LIMIT = 80;
+/** 地球儀に一度に飛ばしておく弧の数の上限と、弧を消すまでの時間（ミリ秒）。細い線なので多めに飛ばす。 */
+const ARC_LIMIT = 240;
 const ARC_LIFE_MS = 5000;
 /** 番付などを読み直す間隔（ミリ秒）。 */
 const REFRESH_MS = 60_000;
 /** 開いたときの分が読めなかったとき、読み直すまでの間（ミリ秒）。 */
 const START_RETRY_MS = 10_000;
-/** 弧を飛ばし続ける、新しい来客の数と、1 本飛ばすごとの間（ミリ秒）。100 件を 40 秒で一巡する。 */
-const REPLAY_SIZE = 100;
-const REPLAY_INTERVAL_MS = 400;
+/** 弧を飛ばし続けるときの、見回りの間（ミリ秒）。都市ごとの頻度は arcRates で決める。 */
+const REPLAY_INTERVAL_MS = 250;
+/**
+ * 全部の都市を合わせた弧の頻度の上限（1 秒あたりの本数）。同時に飛ぶ弧が ARC_LIMIT の 8 割ほどに収まるようにする。
+ * 残りの 2 割は、新しく来た客の弧と、たまたま重なって多く出たときの分。
+ */
+const ARC_CAPACITY = (ARC_LIMIT * 0.8) / (ARC_LIFE_MS / 1000);
 /** 「地球全体」と「地域」の境目の高さ（地球の半径を 1 とした高さ）。 */
 const REGION_ALTITUDE = 1.8;
 
@@ -84,21 +88,22 @@ const placeTitle = $derived(
 
 /** 弧を飛ばし続けるか（地球儀の端のボタンで止める・始める）。新しく来た客の弧は、止めていても飛ばす。 */
 let replaying = $state(true);
-/** 飛ばし続ける弧の、次の順番。 */
-let replayCursor = 0;
-
 /**
- * 「いま来た客」の新しい REPLAY_SIZE 件を、古いほうから順に 1 本ずつ飛ばす。最後まで行ったら、また最初から。
- * 場所の分からない来客は飛ばせないので、順番から外す。
+ * 来客のあったすべての都市について、その都市の頻度（arcRates）に合わせて、ときどき弧を 1 本飛ばす。
+ * 来客の多い都市ほど多くの弧が同時に飛ぶので、どこからどれだけ攻撃が来ているかが、本数で見える。
+ * 弧の色（罠）は、その都市での罠ごとの割合で選ぶ。東京のそばは、地球儀の側で弧の代わりに波紋で見せる。
  */
 function replayStep(): void {
-  const pool = recent
-    .slice(0, REPLAY_SIZE)
-    .filter((visit) => visit.latitude !== null && visit.longitude !== null);
-  if (pool.length === 0) return;
-  const visit = pool[pool.length - 1 - (replayCursor % pool.length)];
-  replayCursor++;
-  if (visit !== undefined) launchArc(visit);
+  const rates = arcRates(
+    cities.map((city) => city.count),
+    ARC_CAPACITY,
+  );
+  for (const [index, city] of cities.entries()) {
+    const chance = ((rates[index] ?? 0) * REPLAY_INTERVAL_MS) / 1000;
+    if (Math.random() >= chance) continue;
+    const trap = pickWeighted(Object.entries(city.byTrap), ([, n]) => n)?.[0] ?? "wordpress";
+    launch(city.latitude, city.longitude, trap);
+  }
 }
 
 /** 開いたときの分を読む（1 分ごとにも、番付などだけ読み直す）。 */
@@ -116,11 +121,7 @@ async function load(first: boolean): Promise<number | null> {
     cities = summary.cities;
     logins = summary.logins;
     todaysLongest = summary.todaysLongest;
-    if (first) {
-      recent = summary.recent;
-      // 読み直したら、飛ばし続ける弧も古いほうから数え直す
-      replayCursor = 0;
-    }
+    if (first) recent = summary.recent;
     return summary.lastId;
   } catch (error) {
     console.error(error);
@@ -132,19 +133,31 @@ async function load(first: boolean): Promise<number | null> {
 }
 
 /**
+ * ある場所から、野獣邸へ弧を飛ばす（東京のそばなら、地球儀の側で波紋にする）。
+ * @param lat 緯度
+ * @param lng 経度
+ * @param trap 罠（弧の色）
+ */
+function launch(lat: number, lng: number, trap: string): void {
+  // 同じ都市から出る弧の高さを少しずつずらし、細い線が束になって流れるように見せる
+  const arc: Arc = {
+    key: arcKey++,
+    startLat: lat,
+    startLng: lng,
+    trap,
+    bornAt: Date.now(),
+    lift: 0.25 + Math.random() * 0.3,
+  };
+  arcs = [...arcs.slice(-(ARC_LIMIT - 1)), arc];
+}
+
+/**
  * 来客の場所から、野獣邸へ弧を飛ばす。場所の分からない来客は飛ばさない。
  * @param visit 来客
  */
 function launchArc(visit: Visit): void {
   if (visit.latitude === null || visit.longitude === null) return;
-  const arc: Arc = {
-    key: arcKey++,
-    startLat: visit.latitude,
-    startLng: visit.longitude,
-    trap: visit.trap,
-    bornAt: Date.now(),
-  };
-  arcs = [...arcs.slice(-(ARC_LIMIT - 1)), arc];
+  launch(visit.latitude, visit.longitude, visit.trap);
 }
 
 /**
@@ -229,11 +242,12 @@ function selectFromRanking(country: string): void {
   void select(country, null, lat, lng);
 }
 
-/** 選ぶのをやめ、地球全体に戻る。 */
+/** 選ぶのをやめる。地球儀の向きと高さはそのまま。 */
 function showWorld(): void {
   selection = null;
   place = null;
-  globe?.flyTo({ lat: view.lat, lng: view.lng, altitude: 2.4 });
+  // 見ている場所と高さはそのままにし（引きの視点に戻さない）、止めていた自転だけまた始める
+  globe?.resumeRotation();
 }
 
 /** 選ぶのをやめ、地域を眺める。 */
@@ -243,6 +257,8 @@ function showRegion(): void {
   selection = null;
   place = null;
   globe?.flyTo({ lat: target.lat, lng: target.lng, altitude: 1.6 });
+  // 地域へ向けたあとも、自転は止めたままにしない
+  globe?.resumeRotation();
 }
 
 onMount(() => {
@@ -374,8 +390,8 @@ onMount(() => {
         {replaying ? "■ 弧を止める" : "▶ 弧を飛ばす"}
       </button>
       <p class="legend">
-        <span class="swatch wp" aria-hidden="true"></span>偽 WordPress（明るい水色・細い弧）
-        <span class="swatch ssh" aria-hidden="true"></span>SSH の時間稼ぎ（暗めの橙・太い弧）
+        <span class="swatch wp" aria-hidden="true"></span>偽 WordPress（青）
+        <span class="swatch ssh" aria-hidden="true"></span>SSH の時間稼ぎ（ピンク）
         <span class="swatch country" aria-hidden="true"></span
         >国の緑は、これまでの来客の数（累計）。濃いほど多い
       </p>
@@ -502,11 +518,11 @@ h1 {
 }
 .swatch.wp {
   height: 2px;
-  background: #8eeaff;
+  background: #4aa8ff;
 }
 .swatch.ssh {
   height: 5px;
-  background: #d9661c;
+  background: #ff5fae;
 }
 .swatch.country {
   width: 10px;

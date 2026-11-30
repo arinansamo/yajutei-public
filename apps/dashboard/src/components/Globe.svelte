@@ -2,7 +2,7 @@
 /**
  * 真ん中の大きな地球儀（globe.gl）。攻撃元の都市に点を置き、点から野獣邸（東京）へ弧を飛ばす。
  * 弧の色は罠ごと、点の大きさは来客の数。ドラッグで回し、ホイールで近づき、点や国を押すと選べる。
- * 地図の形（国の境）は Natural Earth のデータ（world-atlas の countries-110m）を、組み立てたファイルに入れて自分のサーバーから配る。
+ * 地図の形（国の境）は Natural Earth のデータ（world-atlas の countries-110m。1:5000 万の版は国の形を作るのに 45 秒以上かかり、メモリも 3 倍になったので使わない）を、組み立てたファイルに入れて自分のサーバーから配る。
  * 外の地図の画像は使わない。Natural Earth のデータはパブリックドメイン、world-atlas（データを TopoJSON にまとめたもの）は ISC ライセンス。
  * 地球儀のラベル（polygonLabel・pointLabel）は HTML として出されるので使わない（攻撃者が送った文字を混ぜないため）。
  */
@@ -14,7 +14,7 @@ import type { GeometryCollection, Topology } from "topojson-specification";
 import atlasUrl from "world-atlas/countries-110m.json?url";
 import { alpha2Of } from "../lib/countries";
 import { countryName, trapColor } from "../lib/format";
-import { type Arc, HOME, type View } from "../lib/globe";
+import { type Arc, HOME, isNearHome, type View } from "../lib/globe";
 import type { CityCount, CountryCount } from "../lib/types";
 
 type Props = {
@@ -75,6 +75,9 @@ function capColor(
 onMount(() => {
   let disposed = false;
   let resize: ResizeObserver | null = null;
+  const onWindowResize = () => {
+    if (globe !== null) fitToContainer(globe);
+  };
   (async () => {
     try {
       // globe.gl（three.js を含む）は大きいので、ほかの部分を先に出せるよう、あとから読み込む
@@ -118,19 +121,25 @@ onMount(() => {
           const color = trapColor((arc as Arc).trap);
           return [`${color}33`, color];
         })
-        // 偽 WordPress は細く短い、SSH の時間稼ぎは太く長い弧にして、色が見分けにくくても分かるようにする
-        .arcStroke((arc) => ((arc as Arc).trap === "ssh-tarpit" ? 0.9 : 0.45))
-        .arcDashLength((arc) => ((arc as Arc).trap === "ssh-tarpit" ? 0.6 : 0.3))
-        .arcDashGap(2)
+        // 太さの無い細い線にして、多い都市からは束になって流れるように見せる（そうめんのように）
+        .arcStroke(null)
+        .arcDashLength(0.5)
+        .arcDashGap(1.5)
         .arcDashInitialGap(1)
-        .arcDashAnimateTime(1600)
+        .arcDashAnimateTime(1800)
         .arcsTransitionDuration(0)
-        .arcAltitudeAutoScale(0.4)
+        .arcAltitudeAutoScale((arc) => (arc as Arc).lift)
         .ringsData([HOME])
-        .ringColor(() => (t: number) => `rgba(61, 255, 160, ${(1 - t).toFixed(3)})`)
-        .ringMaxRadius(4)
+        // 野獣邸は緑の波紋を繰り返す。東京のそばから来た客は、弧の代わりに、その場所から罠の色の波紋を出す
+        .ringLat((ring) => (ring === HOME ? HOME.lat : (ring as Arc).startLat))
+        .ringLng((ring) => (ring === HOME ? HOME.lng : (ring as Arc).startLng))
+        .ringColor((ring: object) => {
+          const rgb = ring === HOME ? "61, 255, 160" : hexToRgb(trapColor((ring as Arc).trap));
+          return (t: number) => `rgba(${rgb}, ${(1 - t).toFixed(3)})`;
+        })
+        .ringMaxRadius((ring) => (ring === HOME ? 4 : 2.5))
         .ringPropagationSpeed(2)
-        .ringRepeatPeriod(1400)
+        .ringRepeatPeriod((ring) => (ring === HOME ? 1400 : 700))
         .htmlElementsData([HOME])
         .htmlElement(() => {
           const label = document.createElement("div");
@@ -153,10 +162,10 @@ onMount(() => {
       };
       controls.autoRotate = true;
       controls.autoRotateSpeed = 0.25;
-      resize = new ResizeObserver(() => {
-        instance.width(container.clientWidth).height(container.clientHeight);
-      });
+      resize = new ResizeObserver(() => fitToContainer(instance));
       resize.observe(container);
+      // ブラウザで拡大・縮小すると画素の密度が変わるので、そのたびに描き直す（枠の大きさが変わらないこともある）
+      window.addEventListener("resize", onWindowResize);
       globe = instance;
     } catch (error) {
       console.error("地球儀を出せませんでした", error);
@@ -165,11 +174,38 @@ onMount(() => {
   })();
   return () => {
     disposed = true;
+    window.removeEventListener("resize", onWindowResize);
     resize?.disconnect();
     globe?._destructor();
     globe = null;
   };
 });
+
+/** 地球全体を眺める高さの下限（これより近いときは、国や都市に寄っているとみなす）。 */
+const WORLD_ALTITUDE = 1.8;
+/** 地球が枠の中で占める割合の上限（縦と横の、狭いほうの見える角度に対して）。 */
+const FIT_RATIO = 0.8;
+
+/**
+ * 地球儀を枠の大きさに合わせる。描く画素の密度を今の画面に合わせ（拡大してもぼやけないように）、
+ * 地球全体を眺めているときは、地球が枠からはみ出さない高さまでカメラを引く。
+ * @param instance 地球儀
+ */
+function fitToContainer(instance: GlobeInstance): void {
+  const width = container.clientWidth;
+  const height = container.clientHeight;
+  if (width === 0 || height === 0) return;
+  instance.renderer().setPixelRatio(Math.min(3, window.devicePixelRatio || 1));
+  instance.width(width).height(height);
+  const pov = instance.pointOfView();
+  if (pov.altitude < WORLD_ALTITUDE) return;
+  const camera = instance.camera() as unknown as { fov: number };
+  const vertical = (camera.fov * Math.PI) / 180;
+  const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * (width / height));
+  const half = (Math.min(vertical, horizontal) / 2) * FIT_RATIO;
+  const fit = 1 / Math.sin(half) - 1;
+  if (pov.altitude < fit) instance.pointOfView({ ...pov, altitude: fit }, 400);
+}
 
 // 国の境と塗り。国ごとの件数が変わるたび（読み直し・LIVE で来客が来たとき）に塗り直す
 $effect(() => {
@@ -200,10 +236,21 @@ $effect(() => {
     .pointRadius((city) => 0.25 + 0.9 * Math.sqrt((city as CityCount).count / max));
 });
 
-// 野獣邸へ飛ぶ弧
+// 野獣邸へ飛ぶ弧。東京のそばから来た分は、弧が短すぎて見えないので、波紋にする
 $effect(() => {
-  globe?.arcsData(arcs);
+  if (globe === null) return;
+  globe.arcsData(arcs.filter((arc) => !isNearHome(arc.startLat, arc.startLng)));
+  globe.ringsData([HOME, ...arcs.filter((arc) => isNearHome(arc.startLat, arc.startLng))]);
 });
+
+/**
+ * 「#4aa8ff」のような 16 進の色を、「74, 168, 255」の形にする（波紋の色を薄めていくのに使う）。
+ * @param hex 16 進の色
+ */
+function hexToRgb(hex: string): string {
+  const value = Number.parseInt(hex.replace("#", "").slice(0, 6), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255].join(", ");
+}
 
 /**
  * 地球儀の向きを変える（国や地域を選んだとき）。
@@ -214,6 +261,13 @@ export function flyTo(pov: View): void {
   const controls = globe.controls() as unknown as { autoRotate: boolean };
   controls.autoRotate = false;
   globe.pointOfView(pov, 1200);
+}
+
+/** 自転をまた始める（国や都市を選ぶのをやめたとき）。カメラの位置と高さは動かさない。 */
+export function resumeRotation(): void {
+  if (globe === null) return;
+  const controls = globe.controls() as unknown as { autoRotate: boolean };
+  controls.autoRotate = true;
 }
 
 /** 選んだ国の名前（読み上げ用）。 */

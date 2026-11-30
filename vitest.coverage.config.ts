@@ -8,8 +8,8 @@ import { defineConfig } from "vitest/config";
  */
 export default defineConfig({
   test: {
-    // テストのあるパッケージ。ダッシュボードはテストができたら足す
-    projects: ["apps/traps", "apps/recorder", "apps/viewer", "packages/shared"],
+    // テストのあるパッケージ
+    projects: ["apps/traps", "apps/recorder", "apps/viewer", "packages/shared", "apps/dashboard"],
     coverage: {
       provider: "v8",
       include: [
@@ -17,6 +17,8 @@ export default defineConfig({
         "apps/recorder/src/**/*.ts",
         "apps/viewer/src/**/*.ts",
         "packages/shared/src/**/*.ts",
+        // ダッシュボードは画面の部品が多く、テストのあるのは地球儀の計算だけなので、そこだけ測る
+        "apps/dashboard/src/lib/globe.ts",
       ],
       // 各アプリの index.ts は、環境変数を読んで起動するだけの入口。Docker で立ち上げて確かめる（docker/smoke.sh）
       // index.ts と *-cli.ts は、部品を組んで立ち上げるだけの入口（中身は部品の側でテストする）
