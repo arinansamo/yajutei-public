@@ -77,10 +77,15 @@ function what(visit: Visit): string {
 </section>
 
 <style>
+/*
+ * 右の列の残りの高さを、この欄が埋める。ただし下に並ぶ番付などに押されても、数件は見える高さより縮めない
+ * （画面の高さの 4 割。足りないときは右の列ごと送る）。来た客が多ければ、欄の中で送る
+ */
 .feed {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: max(16rem, 40vh);
 }
 .live {
   float: right;
@@ -95,8 +100,20 @@ ol {
   list-style: none;
   margin: 0;
   padding: 0;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
-  max-height: 46vh;
+}
+/* 幅が狭く、欄を縦に並べてページごと送る形（App.svelte の 900px の切り替えと同じ幅）では、高さの決まった列が無いので、欄の高さで止める */
+@media (max-width: 900px) {
+  .feed {
+    flex: none;
+    min-height: 0;
+  }
+  ol {
+    flex: none;
+    max-height: 46vh;
+  }
 }
 li {
   display: flex;
