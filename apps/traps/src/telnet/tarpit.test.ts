@@ -203,6 +203,41 @@ describe("Telnet の時間稼ぎ", () => {
     expect(AttackRecordSchema.parse(records[0])).toMatchObject({ trap: "telnet", login: null });
   });
 
+  it.each([
+    [
+      "TLS の挨拶",
+      Buffer.concat([
+        Buffer.from([0x16, 0x03, 0x01, 0x00, 0xc0, 0x01, 0x00, 0x00, 0xbc, 0x03, 0x03]),
+        Buffer.from("\x8f\x0d\x00\x2f\x00\x35\x0a\xc0\x13\x0d\x0a"),
+      ]),
+    ],
+    ["HTTP のリクエスト", Buffer.from("GET / HTTP/1.1\r\nHost: 192.0.2.1:23\r\n\r\n")],
+  ])(
+    "%sは名前として受け取らず、何も返さずに、組み合わせは null で記録する",
+    async (_label, bytes) => {
+      const { port, records } = await setup();
+      const client = await connectTo(port);
+      client.socket.write(bytes);
+      await sleep(100);
+      expect(client.received()).toBe(`\r\n${LOGIN_PROMPT}`);
+      client.socket.end();
+      await waitFor(() => records.length === 1);
+      expect(AttackRecordSchema.parse(records[0])).toMatchObject({ trap: "telnet", login: null });
+    },
+  );
+
+  it("合言葉に読めないバイトが入っていたら、組み合わせは null で記録し、語録も送らない", async () => {
+    const { port, records } = await setup();
+    const client = await connectTo(port);
+    client.socket.write(Buffer.concat([Buffer.from("root\r\n"), Buffer.from([0x01, 0xc3, 0x0d])]));
+    await waitFor(() => client.received().endsWith(PASSWORD_PROMPT));
+    await sleep(100);
+    expect(heldLines(client.received())).toEqual([]);
+    client.socket.end();
+    await waitFor(() => records.length === 1);
+    expect(records[0]).toMatchObject({ login: null });
+  });
+
   it("空の行には login: を出し直す。出し直すのは 20 回まで", async () => {
     const { port } = await setup();
     const client = await connectTo(port);

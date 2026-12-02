@@ -1,5 +1,5 @@
 import { createServer, type Server, type Socket } from "node:net";
-import { LIMITS, PRE_BANNER_INTERVAL_MS } from "@yajutei/shared";
+import { isTypedPassword, isTypedUsername, LIMITS, PRE_BANNER_INTERVAL_MS } from "@yajutei/shared";
 import type { Reporter } from "../recorder-client.ts";
 import { preBannerLine } from "../ssh-tarpit/tarpit.ts";
 import type { Source } from "../wordpress/app.ts";
@@ -116,6 +116,8 @@ export class TelnetLineReader {
  * Telnet の時間稼ぎを組み立てる。つながってきた相手に login: と Password: を出し、入れられた組み合わせを覚える。
  * そのあとは、ログインできたともできなかったとも言わず、淫夢語録の行をゆっくり送り続けて待たせる。
  * 相手が送ってくるものは読むだけで、何も実行しない。接続が終わったら、つながっていた時間と組み合わせを 1 件記録する。
+ * TLS の挨拶や HTTP のリクエストなど、ログインのつもりで打たれた文字でないものが届いたら、組み合わせとして受け取らず、
+ * 何も返さずに待たせる（ログインを試さなかった来客として記録する）。
  *
  * 返したサーバーの listen を呼んで待ち受ける。止める合図が来たら、サーバーは自分で閉じる。
  * @param options 組み立てに要るもの
@@ -147,6 +149,8 @@ export function createTelnetTarpit(options: TelnetTarpitOptions): Server {
     let username: string | null = null;
     let login: { username: string; password: string } | null = null;
     let emptyLines = 0;
+    /** ログインのつもりで打たれた文字でないもの（TLS の挨拶や HTTP のリクエスト）が届いたか */
+    let notLogin = false;
     let ticker: NodeJS.Timeout | undefined;
     const deadline = setTimeout(() => socket.destroy(), maxDurationMs);
     socket.on("error", () => {});
@@ -177,16 +181,25 @@ export function createTelnetTarpit(options: TelnetTarpitOptions): Server {
     };
 
     const reader = new TelnetLineReader((line) => {
-      // 組み合わせを聞き終えたあとに送られてくるもの（コマンドなど）は、読み捨てる
-      if (login !== null) return;
+      // 組み合わせを聞き終えたあとに送られてくるもの（コマンドなど）と、ログインでない客が送ってくるものは、読み捨てる
+      if (login !== null || notLogin) return;
       const text = line.trim().slice(0, LIMITS.short);
       if (username === null) {
         if (text === "") {
           if (++emptyLines <= MAX_EMPTY_LINES) send(LOGIN_PROMPT);
           return;
         }
+        // TLS の挨拶や HTTP のリクエストは、名前として受け取らない。その客には何も返さず、ログインを試さなかった来客として待たせる
+        if (!isTypedUsername(text)) {
+          notLogin = true;
+          return;
+        }
         username = text;
         send(PASSWORD_PROMPT);
+        return;
+      }
+      if (!isTypedPassword(text)) {
+        notLogin = true;
         return;
       }
       login = { username, password: text };

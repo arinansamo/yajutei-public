@@ -112,6 +112,32 @@ describe("集計表に足す", () => {
     ]);
   });
 
+  it("Telnet の罠では、ログインのつもりで打たれた文字でないもの（TLS の挨拶・HTTP のリクエスト）を数えない", () => {
+    const db = freshDb();
+    const writer = createRollupWriter(db);
+    const telnet = { ...base, trap: "telnet" };
+    writer.add({ ...telnet, detail: { login: { username: "\u0016\u0003\u0001", password: "x" } } });
+    writer.add({
+      ...telnet,
+      detail: { login: { username: "GET / HTTP/1.1", password: "Host: 192.0.2.1:23" } },
+    });
+    writer.add({ ...telnet, detail: { login: { username: "root", password: "\u0000�" } } });
+    writer.add({ ...telnet, detail: { login: { username: "root", password: "" } } });
+    expect(rows(db, "rollup_logins")).toEqual([{ username: "root", password: "", count: 1 }]);
+  });
+
+  it("WordPress の罠のログインは、制御文字や HTTP のリクエストに似た名前でも、送られたとおりに数える", () => {
+    const db = freshDb();
+    const writer = createRollupWriter(db);
+    const wordpress = { ...base, trap: "wordpress" };
+    writer.add({ ...wordpress, detail: { login: { username: "ad\u0000min", password: "a\nb" } } });
+    writer.add({ ...wordpress, detail: { login: { username: "GET / HTTP/1.1", password: "x" } } });
+    expect(rows(db, "rollup_logins")).toEqual([
+      { username: "GET / HTTP/1.1", password: "x", count: 1 },
+      { username: "ad\u0000min", password: "a\nb", count: 1 },
+    ]);
+  });
+
   it("叩いたページのある記録だけ、メソッドとページごとに数える", () => {
     const db = freshDb();
     const writer = createRollupWriter(db);

@@ -13,6 +13,7 @@ import {
   ROLLUP_TABLES,
   type RollupTable,
 } from "./db-schema.ts";
+import { isTypedPassword, isTypedUsername } from "./login-text.ts";
 import { sourceKey } from "./source-key.ts";
 
 /** 集計表に足す、記録 1 件ぶんの値。attacks の 1 行と同じ中身。 */
@@ -148,7 +149,16 @@ const ROLLUPS: {
       // ログインの組（{ username, password }）のある記録だけ数える
       if (typeof login !== "object" || login === null || Array.isArray(login)) return null;
       const { username, password } = login as Record<string, unknown>;
-      return { username: textOf(username), password: textOf(password), n: timesOf(entry) };
+      const fields = { username: textOf(username), password: textOf(password) };
+      // Telnet の罠では、ログインのつもりで打たれた文字でないもの（TLS の挨拶や HTTP のリクエストが組み合わせに見えたもの）は数えない。
+      // 罠が受け取る前に弾くのと同じ決まりにして、前の記録から数え直したときにも戻ってこないようにする。
+      // WordPress の罠のログインは、フォームの欄を読み解いた値で、制御文字を含んでも送られた組み合わせそのものなので、弾かない
+      if (
+        entry.trap === "telnet" &&
+        (!isTypedUsername(fields.username) || !isTypedPassword(fields.password))
+      )
+        return null;
+      return { ...fields, n: timesOf(entry) };
     },
   },
   rollup_paths: {

@@ -15,6 +15,7 @@ export {
   type RollupTable,
 } from "./db-schema.ts";
 export { measureUsage, type Usage, walBytesOf } from "./db-usage.ts";
+export { isTypedPassword, isTypedUsername } from "./login-text.ts";
 export {
   type BackfillResult,
   backfillRollups,
