@@ -16,6 +16,17 @@ export const TRAPS: Readonly<Record<string, { name: string; color: string }>> = 
   telnet: { name: "Telnet の時間稼ぎ", color: "#ffa646" },
 };
 
+/**
+ * ブラウザーで開ける罠の、開く先。地球儀と同じサーバーの 80 番で待っている偽 WordPress だけが当たる。
+ * SSH・Telnet の時間稼ぎはブラウザーで開くものではないので、null を返す。
+ * @param trap 記録の罠の名前
+ * @param hostname 地球儀を開いている住所の名前（location.hostname）
+ */
+export function trapLink(trap: string, hostname: string): string | null {
+  if (trap !== "wordpress" || hostname === "") return null;
+  return `http://${hostname}/`;
+}
+
 /** 知らない罠の色。 */
 const OTHER_TRAP_COLOR = "#c8f5e0";
 
