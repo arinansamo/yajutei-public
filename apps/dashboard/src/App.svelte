@@ -318,7 +318,7 @@ onMount(() => {
 
 <div class="page">
   <header class="top">
-    <h1>野獣邸 来客の地球儀</h1>
+    <h1>野獣邸ハニーポット</h1>
     <nav class="crumbs" aria-label="今見ている場所">
       <ol>
         <li>
