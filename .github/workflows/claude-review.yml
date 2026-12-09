@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   review:
-    if: github.event.pull_request.draft == false
+    # リポジトリの持ち主が出した PR だけを見る
+    if: github.event.pull_request.draft == false && github.event.pull_request.author_association == 'OWNER'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

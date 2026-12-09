@@ -1,7 +1,7 @@
 name: Claude
 
 # issue や PR のコメントで @claude と書くと、Claude が返事をする（もう一度レビューしてほしいときもこれで頼む）。
-# 書き込み権限のある人の呼びかけにだけ応える（claude-code-action の既定）。
+# リポジトリの持ち主の呼びかけにだけ応える。ほかの人が書いたときは、仕事そのものを始めない。
 #
 # Claude はリポジトリを読んでコメントするだけで、コードの書き換えや push はしない。
 # 公開したあと、外の人が書いた issue の文に誘導されても、書き換えまでは届かないようにするため。
@@ -24,9 +24,12 @@ concurrency:
 jobs:
   claude:
     if: |
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude'))
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') &&
+        github.event.comment.author_association == 'OWNER') ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') &&
+        github.event.comment.author_association == 'OWNER') ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') &&
+        github.event.review.author_association == 'OWNER')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
