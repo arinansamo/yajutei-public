@@ -92,7 +92,6 @@ function wp(pathname: string, login: { username: string; password: string } | nu
     path: pathname,
     userAgent: "<script>alert(1)</script>",
     status: 200,
-    fakeRecords: 0,
     login,
   };
 }

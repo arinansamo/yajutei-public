@@ -4,7 +4,6 @@
  * どのページも中身の無い見かけだけで、何も書き換えず、ファイルも受け取らず、コードも動かさない。
  * 一覧は次のページへのリンクが終わらずに続く（迷路）。
  */
-import { fakePerson } from "../fake-data.ts";
 import { COLORS } from "./colors.ts";
 import { escapeHtml, SITE_NAME } from "./pages.ts";
 
@@ -67,7 +66,6 @@ function layout(title: string, body: string): string {
 <ul id="adminmenu">
 <li><a href="/wp-admin/">ダッシュボード</a></li>
 <li><a href="/wp-admin/edit.php">投稿</a></li>
-<li><a href="/wp-admin/users.php">会員</a></li>
 <li><a href="/wp-admin/plugins.php">プラグイン</a></li>
 <li><a href="/wp-admin/options-general.php">設定</a></li>
 </ul>
@@ -111,20 +109,6 @@ ${pagination("/wp-admin/edit.php", paged)}`,
   );
 }
 
-/** 会員の一覧。中身は偽の個人情報の生成器だけで作る。 */
-export function usersPage(paged: number): string {
-  const rows = Array.from({ length: PER_PAGE }, (_, i) => {
-    const person = fakePerson((paged - 1) * PER_PAGE + i + 1);
-    return `<tr><td>${person.id}</td><td>${escapeHtml(person.name)}</td><td>${escapeHtml(person.email)}</td><td>${escapeHtml(person.prefecture)}</td><td>${person.registeredAt.slice(0, 10)}</td></tr>`;
-  }).join("");
-  return layout(
-    "会員",
-    `<h1>会員</h1>${pagination("/wp-admin/users.php", paged)}
-<table class="widefat"><thead><tr><th>ID</th><th>名前</th><th>メールアドレス</th><th>都道府県</th><th>登録日</th></tr></thead><tbody>${rows}</tbody></table>
-${pagination("/wp-admin/users.php", paged)}`,
-  );
-}
-
 /** そのほかの管理画面のページ。どれも準備中で、ダッシュボードへ戻る道だけがある。 */
 export function otherAdminPage(): string {
   return layout(
@@ -147,7 +131,7 @@ export function savedPage(): string {
  * @returns 1 以上の番号
  */
 export function parsePaged(value: string | undefined): number {
-  // 数字だけの値に限り、大きすぎる番号は上限で止める（会員の番号が生成器の範囲を超えないように）
+  // 数字だけの値に限り、大きすぎる番号は上限で止める（ページの番号から作る投稿の番号を、大きくしすぎないように）
   if (value === undefined || !/^\d{1,9}$/.test(value)) return 1;
   return Math.min(Math.max(1, Number(value)), 100_000_000);
 }

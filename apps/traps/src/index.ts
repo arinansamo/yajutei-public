@@ -18,7 +18,7 @@ setInterval(() => {
   dropped = 0;
 }, 60_000).unref();
 const report = createRecorderClient(recorderUrl, {
-  // 止めるときは、SSH と Telnet の時間稼ぎ（それぞれ最大 512 本）と漏れた名簿（最大 200 本）の記録が一度に出る。それを捨てない数にする
+  // 止めるときは、SSH と Telnet の時間稼ぎ（それぞれ最大 512 本）の記録が一度に出る。それを捨てない数にする
   maxInFlight: 1500,
   onDrop: (reason) => {
     dropped++;
@@ -31,12 +31,11 @@ const report = createRecorderClient(recorderUrl, {
 // 罠を直接世界に開くときは付けない。付けると、攻撃者が攻撃元を偽れる
 const behindProxy = process.env.BEHIND_PROXY === "1";
 
-// 止める合図を受けたら、流している名簿を流し終えさせ、SSH の時間稼ぎで待たせている相手をすべて切り、
+// 止める合図を受けたら、SSH と Telnet の時間稼ぎで待たせている相手をすべて切り、
 // その記録を送り終えるのを待ってから終わる
 const stop = new AbortController();
 
 const app = createWordpressTrap({
-  stopSignal: stop.signal,
   report,
   source: (c) => {
     if (behindProxy)
@@ -79,7 +78,7 @@ telnet.listen(telnetPort, hostname, () => {
 });
 
 /**
- * 流している名簿が止まり、記録を送り終えるまで待つ長さ（名簿の 1 行ごとの待ち時間と、送るのを諦める長さより長く）。
+ * 待たせていた相手の記録を送り終えるまで待つ長さ（送るのを諦める長さより長く）。
  * SSH の時間稼ぎは、止める合図で自分から待ち受けを閉じ、つないでいる相手をすぐに切る。
  */
 const STOP_GRACE_MS = 5000;

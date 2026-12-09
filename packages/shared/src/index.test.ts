@@ -35,7 +35,6 @@ describe("AttackRecordSchema", () => {
         path: "/wp-login.php",
         userAgent: null,
         status: 200,
-        fakeRecords: 0,
         login: { username: "admin", password: "123456" },
       },
       { ...tarpit, trap: "telnet", login: { username: "root", password: "xc3511" } },

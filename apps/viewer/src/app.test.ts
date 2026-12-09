@@ -92,7 +92,7 @@ function wp(
   login: { username: string; password: string } | null = null,
   userAgent: string | null = "Mozilla/5.0",
 ) {
-  return { method, path: pathname, userAgent, status: 200, fakeRecords: 0, login };
+  return { method, path: pathname, userAgent, status: 200, login };
 }
 
 /** よくある来客の記録。 */

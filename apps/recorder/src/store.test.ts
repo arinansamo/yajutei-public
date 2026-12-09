@@ -71,7 +71,6 @@ const RECORDS: [ReturnType<typeof record>, Geo][] = [
       path: "/wp-login.php",
       userAgent: null,
       status: 200,
-      fakeRecords: 0,
       login: { username: "admin", password: "123456" },
     }),
     TOKYO,
@@ -86,7 +85,6 @@ const RECORDS: [ReturnType<typeof record>, Geo][] = [
       path: "/",
       userAgent: "curl/8",
       status: 200,
-      fakeRecords: 3,
       login: null,
     }),
     TOKYO,
@@ -101,7 +99,6 @@ const RECORDS: [ReturnType<typeof record>, Geo][] = [
       path: "/wp-login.php",
       userAgent: null,
       status: 200,
-      fakeRecords: 0,
       login: { username: "admin", password: "123456" },
     }),
     { ...NO_GEO, country: "US", asOrg: "Google LLC" },
@@ -342,7 +339,6 @@ describe("集計表の行の数の上限", () => {
       path,
       userAgent: null,
       status: 404,
-      fakeRecords: 0,
       login: { username: path, password: "pw" },
     });
   }
@@ -531,7 +527,6 @@ describe("DB の使い具合が線を超えたら、生の記録をためずに�
       path: "/",
       userAgent: `${"x".repeat(1000)}/${i}`,
       status: 404,
-      fakeRecords: 0,
       login: null,
     });
   }
@@ -669,7 +664,6 @@ describe("同じ攻撃の繰り返しを、生の記録 1 行と回数にまと�
       path: "/wp-login.php",
       userAgent: "python-requests/2.32",
       status: 200,
-      fakeRecords: 0,
       login: { username: "admin", password: "123456" },
       ...overrides,
     });
@@ -720,7 +714,6 @@ describe("同じ攻撃の繰り返しを、生の記録 1 行と回数にまと�
       { userAgent: "curl/8" },
       { userAgent: null },
       { status: 403 },
-      { fakeRecords: 3 },
       { login: { username: "root", password: "123456" } },
       { login: { username: "admin", password: "admin" } },
       { login: null },

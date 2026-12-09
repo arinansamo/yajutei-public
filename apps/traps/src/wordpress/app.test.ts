@@ -46,6 +46,22 @@ describe("偽 WordPress", () => {
     expect(text).toContain("ないです");
   });
 
+  it("名簿のバックアップのふりをするファイルは置かず、ほかの無いページと同じ 404 を返す", async () => {
+    const { app } = setup();
+    for (const path of [
+      "/backup.sql",
+      "/db.sql",
+      "/database.sql",
+      "/wp-content/backup-db/backup.sql",
+      "/customers.csv",
+      "/wp-content/uploads/customers.csv",
+    ]) {
+      const res = await app.request(path);
+      expect(res.status, path).toBe(404);
+      expect(await res.text(), path).toContain("ないです");
+    }
+  });
+
   it("ログインは決して成功せず、試されたユーザー名とパスワードを記録する", async () => {
     const { app, records } = setup();
     for (const [log, pwd] of [

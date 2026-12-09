@@ -114,8 +114,6 @@ export const WordpressAttackSchema = z.strictObject({
   userAgent: z.string().max(LIMITS.userAgent).nullable(),
   /** 返したステータスコード */
   status: z.int().min(100).max(599),
-  /** 持ち帰らせた偽の個人情報の件数 */
-  fakeRecords: z.int().min(0),
   /** ログイン画面で試された組み合わせ。ログインの試行でなければ null */
   login: credentials.nullable(),
 });

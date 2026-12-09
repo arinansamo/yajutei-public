@@ -70,13 +70,12 @@ describe("合言葉のログインと、偽の管理画面", () => {
     }
   });
 
-  it("会員の一覧は偽の個人情報だけで、メールは予約済みのドメインだけ", async () => {
+  it("会員の一覧は置かず、ほかのページと同じく準備中にする。メニューにも出さない", async () => {
     const html = await (await asAdmin("/wp-admin/users.php?paged=3")).text();
-    const emails = [...html.matchAll(/<td>([^<]+@[^<]+)<\/td>/g)].map(
-      (match) => match[1] as string,
-    );
-    expect(emails).toHaveLength(20);
-    for (const email of emails) expect(email).toMatch(/@example\d?\.(com|net|org|jp)$/);
+    expect(html).toContain("このページは準備中です");
+    expect(html).not.toContain("@");
+    const dashboard = await (await asAdmin("/wp-admin/")).text();
+    expect(dashboard).not.toContain("/wp-admin/users.php");
   });
 
   it("保存やファイルのアップロードは、何もせずにうまくいったふりをする", async () => {
