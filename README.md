@@ -31,6 +31,12 @@ SSH の決まり（RFC 4253 の 4.2）では、名乗りの前にほかの行を
 
 ## 構成
 
+野獣邸は Oracle Cloud Infrastructure（OCI）の東京リージョン（`ap-tokyo-1`）で運用している。
+Ubuntu 24.04 を載せた `VM.Standard.E2.1.Micro`（メモリ 1 GB）1 台で、罠・記録係・来客の地球儀を Docker Compose で動かす。
+
+来客の記録は起動ディスクとは別の 100 GB のブロック・ボリュームに保存し、毎晩 Oracle Object Storage に控えを取る。
+サーバーを作り直すときは、[記録の戻し方](server/BACKUP.md)を参照。
+
 ```mermaid
 flowchart LR
   internet(("インターネット<br/>（ボット）"))
