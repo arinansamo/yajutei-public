@@ -48,3 +48,49 @@ jobs:
             cat coverage/coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # 開発元の main で検査が通った場合だけ、同じ履歴を公開する。
+  publish:
+    needs: checks
+    if: github.repository_id == '1476153807' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 開発元の main だけを取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/arinansamo/yajutei-public --jq .id)" = 1497047765
+          git init -q
+          git -c credential.helper='!gh auth git-credential' fetch --no-tags \
+            https://github.com/arinansamo/yajutei.git refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: 公開済みの位置から全コミットを検査
+        id: audit
+        run: |
+          set -o pipefail
+          base=$(git ls-remote --exit-code https://github.com/arinansamo/yajutei-public.git refs/heads/main | cut -f1)
+          node .github/scripts/check-public.ts "$base" "$GITHUB_SHA"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: 公開版の main だけを更新
+        if: steps.audit.outputs.base != github.sha
+        env:
+          PUBLIC_BASE: ${{ steps.audit.outputs.base }}
+          DEPLOY_KEY: ${{ secrets.YAJUTEI_PUBLIC_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)"
+          trap 'ssh-agent -k >/dev/null' EXIT
+          ssh-add - <<< "$DEPLOY_KEY"
+          unset DEPLOY_KEY
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/github_hosts"
+          export GIT_SSH_COMMAND="ssh -l git -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/github_hosts -o HostKeyAlgorithms=ssh-ed25519"
+          dest=github.com:arinansamo/yajutei-public.git
+          test "$(git ls-remote --exit-code "$dest" refs/heads/main | cut -f1)" = "$PUBLIC_BASE"
+          git push --no-follow-tags "$dest" "$GITHUB_SHA:refs/heads/main"
+          test "$(git ls-remote --exit-code "$dest" refs/heads/main | cut -f1)" = "$GITHUB_SHA"
